@@ -1,0 +1,15 @@
+# Xcode
+xcuserdata/
+DerivedData/
+*.xcuserstate
+build/
+.DS_Store
+
+# Sunucu (gizli ve yerel dosyalar)
+server/venv/
+server/.venv/
+server/data/
+server/keys.json
+server/config.env
+__pycache__/
+*.pyc
