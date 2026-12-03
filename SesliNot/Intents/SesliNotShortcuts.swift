@@ -25,5 +25,16 @@ struct SesliNotShortcuts: AppShortcutsProvider {
             shortTitle: "Hatırlatıcı kur",
             systemImageName: "bell"
         )
+        AppShortcut(
+            intent: AddExpenseIntent(),
+            phrases: [
+                "\(.applicationName)'a harcama ekle",
+                "\(.applicationName) harcama ekle",
+                "\(.applicationName) ile harcama ekle",
+                "\(.applicationName)'ta harcama gir",
+            ],
+            shortTitle: "Harcama ekle",
+            systemImageName: "turkishlirasign.circle"
+        )
     }
 }

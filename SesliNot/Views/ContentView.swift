@@ -1,8 +1,32 @@
 import SwiftUI
 
-/// Ana ekran: üstte not listesi, altta büyük kayıt butonu.
+/// Ana ekran: iki sekme — Notlar ve Harcamalar.
 struct ContentView: View {
     @Environment(\.scenePhase) private var scenePhase
+
+    var body: some View {
+        TabView {
+            NotesTab()
+                .tabItem { Label("Notlar", systemImage: "note.text") }
+            FinanceView()
+                .tabItem { Label("Harcamalar", systemImage: "turkishlirasign.circle") }
+        }
+        // Uygulama açıkken bilgisayarla eşitle: bekleyen iş varsa birkaç saniyede bir, yoksa yarım dakikada bir.
+        .task(id: scenePhase) {
+            guard scenePhase == .active else { return }
+            while !Task.isCancelled {
+                await NoteSync.sync()
+                if ExpenseSync.hasPending() { await ExpenseSync.flush() }
+                let busy = NoteSync.hasPendingWork() || ExpenseSync.hasPending()
+                let interval: Duration = busy ? .seconds(4) : .seconds(30)
+                try? await Task.sleep(for: interval)
+            }
+        }
+    }
+}
+
+/// Notlar sekmesi: üstte not listesi, altta büyük kayıt butonu.
+struct NotesTab: View {
     @State private var showRecorder = false
     @State private var showSettings = false
     @State private var showTextNote = false
@@ -61,15 +85,6 @@ struct ContentView: View {
         }
         .sheet(isPresented: $showNewReminder) {
             ReminderEditView(reminder: nil)
-        }
-        // Uygulama açıkken bilgisayarla eşitle: bekleyen iş varsa birkaç saniyede bir, yoksa yarım dakikada bir.
-        .task(id: scenePhase) {
-            guard scenePhase == .active else { return }
-            while !Task.isCancelled {
-                await NoteSync.sync()
-                let interval: Duration = NoteSync.hasPendingWork() ? .seconds(4) : .seconds(30)
-                try? await Task.sleep(for: interval)
-            }
         }
     }
 }

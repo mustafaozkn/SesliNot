@@ -630,3 +630,81 @@ Bir notu aç; başlığın altında **Son tarih ve hatırlatıcılar** kutusu va
 **Toplu görünüm:** Sol üstteki 🔔'ye dokun. En üstte **Son tarihler** bölümünde bitmemiş işler, en yakın son tarih en üstte olacak şekilde sıralanır. Birine dokununca not açılır.
 
 > Son tarihler ve hatırlatıcılar yalnızca telefonda saklanır. Not silinince ona bağlı hatırlatıcılar ve son tarih bildirimleri de silinir.
+
+---
+
+# BÖLÜM H: Harcamalar (ekstre analizi)
+
+## H1. Neler var?
+Uygulamanın altında artık iki sekme var: **Notlar** ve **Harcamalar**.
+
+- **Ekstre yükle:** Bankanın uygulamasından ya da internet şubesinden ekstreyi **PDF, Excel (xlsx/xls) veya CSV** olarak indir. Hangi banka olduğu önemli değil; banka adı ekstreden otomatik bulunur. Kredi kartı ekstresi de hesap hareketi de olur.
+- **Aylık analiz:** Bu ay toplam ne harcandı, geçen aya göre fark, kategori grafiği (Market, Yeme-içme, Akaryakıt, Fatura…), en çok harcanan yerler ve kısa yorumlar.
+- **Abonelikler ve düzenli ödemeler:** Her ay aynı yere giden ödemeler (Netflix, Turkcell, spor salonu…) otomatik bulunur.
+- **Taksitler:** "3/6" gibi taksitli işlemlerden kalan taksitler ve önümüzdeki aylarda ödenecek tutarlar.
+- **Uyarılar:** Aynı gün aynı yere iki kez çekilen tutar, normalden çok büyük harcama.
+- **Elle / Siri ile harcama:** "markete 450 lira verdim" yaz ya da söyle.
+- **Bütçe:** Kategori başına aylık bütçe koy; %80'ine ve tamamına ulaşınca bildirim gelir.
+
+> **Gizlilik:** Ekstre dosyası yalnızca senin bilgisayarına gider (`~/sesli-ai/data/statements/`), oradaki Qwen modeliyle okunur. İnternette başka bir yere gönderilmez. Analiz verisi `~/sesli-ai/data/finance.db` dosyasındadır ve notlar gibi her gün yedeklenir.
+
+## H2. Önce bilgisayardaki sunucuyu güncelle (bir kez)
+Ubuntu'da Terminal'i aç ve sırayla çalıştır:
+
+```bash
+cd ~ && rm -rf SesliNot-guncel && git clone --depth 1 https://github.com/mustafaozkn/SesliNot.git SesliNot-guncel
+```
+
+```bash
+cp ~/SesliNot-guncel/server/*.py ~/SesliNot-guncel/server/requirements.txt ~/sesli-ai/
+```
+
+```bash
+~/sesli-ai/.venv/bin/pip install -r ~/sesli-ai/requirements.txt
+```
+
+```bash
+sudo systemctl restart sesli-ai
+```
+
+```bash
+journalctl -u sesli-ai -n 20 --no-pager
+```
+
+Son komutta hata görmemelisin. `config.env`, `keys.json` ve notların bu işlemden etkilenmez.
+
+> `git` yoksa: `sudo apt install -y git`
+
+## H3. iPhone uygulamasını güncelle
+Xcode'da **Integrate > Pull…** yap, sonra ▶︎ ile telefona kur.
+
+Yeni dosyalar: `Models/PendingExpense.swift`, `Services/FinanceAPI.swift`, `ExpenseParser.swift`, `ExpenseSync.swift`, `FinanceStore.swift`, `Views/FinanceView.swift`, `TransactionsView.swift`, `StatementsView.swift`, `AddExpenseView.swift`, `BudgetsView.swift`, `Intents/AddExpenseIntent.swift`. Projeyi GitHub'dan klonladıysan bunlar kendiliğinden gelir.
+
+## H4. Kullanım
+**Ekstre yükleme:**
+1. Banka uygulamasında ekstreyi PDF/Excel olarak indir. iPhone'da paylaş menüsünden **Dosyalar'a Kaydet**'i seç (Sesli Not şimdilik paylaş menüsünde çıkmaz).
+2. Sesli Not > **Harcamalar** > **Ekstre yükle** > **Dosyalardan ekstre seç**. Birden fazla dosya seçebilirsin.
+3. Listede "Bilgisayar okuyor ve sınıflıyor…" yazar. Ekran kartında bu birkaç saniye ile birkaç dakika sürer. Bitince banka adı, tarih aralığı ve işlem sayısı görünür.
+4. Aynı ekstreyi ikinci kez yüklersen işlemler iki kez sayılmaz.
+5. Okunamayan bir ekstrede kırmızı hata görünür. Sola kaydırıp **Yeniden oku** diyebilir ya da bankadan başka biçimde (ör. PDF yerine Excel) indirip deneyebilirsin. Şifreli PDF okunamaz.
+
+**Kategori düzeltme:** Bir kategoriye ya da **⋯ > Tüm işlemler**'e gir, yanlış sınıflanmış işleme dokun ve doğru kategoriyi seç. Aynı yerdeki tüm işlemler o kategoriye geçer, sonraki ekstrelerde de öyle sınıflanır.
+
+**Elle harcama:** **Harcama ekle** > üstteki kutuya "dün benzine 1.250 TL" yaz (ya da klavyedeki mikrofonla söyle). Tutar, açıklama ve tarih dolar. Kategori "Otomatik" kalırsa bilgisayar belirler.
+
+**Siri ile:** "**Hey Siri, Sesli Not'a harcama ekle**" → Siri "Ne harcadın?" diye sorar → "markete 450 lira". İnternet yoksa telefona kaydedilir, uygulama açılınca gönderilir.
+
+**Bütçe:** **⋯ > Bütçeler**, istediğin kategorilere aylık tutar yaz, **Kaydet**. Bildirim izni ilk seferde istenir.
+
+**Ay değiştirme:** Sol üstteki ay adına dokun.
+
+## H5. Test listesi
+- [ ] H2'deki son komutta hata yok mu?
+- [ ] Bir PDF ekstre yükledim; banka adı doğru çıktı ve işlemler geldi mi?
+- [ ] Aynı ekstreyi tekrar yükledim; "0 yeni" yazıyor mu?
+- [ ] Yanlış kategoriyi düzelttim; aynı yerdeki diğer işlemler de değişti mi?
+- [ ] "markete 450 lira" yazınca tutar 450, açıklama "Markete" oldu mu?
+- [ ] Siri: "Sesli Not'a harcama ekle" çalışıyor mu?
+- [ ] Küçük bir bütçe koyunca bildirim geldi mi?
+
+> Bankaların ekstre biçimleri çok farklı. Bir ekstre yanlış ya da eksik okunursa bana hangi banka olduğunu ve hata mesajını yaz (dosyanın kendisini paylaşma).

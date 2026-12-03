@@ -6,7 +6,7 @@ import UserNotifications
 enum SharedModelContainer {
     static let shared: ModelContainer = {
         do {
-            return try ModelContainer(for: Note.self, Reminder.self)
+            return try ModelContainer(for: Note.self, Reminder.self, PendingExpense.self)
         } catch {
             fatalError("Veritabanı açılamadı: \(error)")
         }

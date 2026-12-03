@@ -9,6 +9,7 @@ Uç noktalar (health hariç hepsi "Authorization: Bearer <anahtar>" ister)
   POST   /notes/edit                -> kaydetmeden tek seferlik düzenleme (başka uygulamalar için)
   POST   /v1/chat/completions       -> OpenAI uyumlu sohbet
   GET    /v1/models                 -> OpenAI uyumlu model listesi
+  /finance/...                      -> harcamalar: ekstre yükleme ve analiz (bkz. finance.py)
 
 Anahtarlar manage_keys.py ile yönetilir.
 """
@@ -33,6 +34,7 @@ from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field, ValidationError
 
+import finance
 from db import NoteDB
 from prompts import NOTE_SCHEMA, NOTE_SYSTEM_PROMPT, note_user_prompt
 
@@ -250,6 +252,7 @@ async def daily_backup() -> None:
     while True:
         try:
             path = db.backup(DATA_DIR / "backups", keep=BACKUP_KEEP_DAYS)
+            finance.fdb.backup(DATA_DIR / "backups", keep=BACKUP_KEEP_DAYS)
             log.info("Yedek alındı: %s", path)
         except Exception:
             log.exception("Yedek alınamadı")
@@ -265,7 +268,11 @@ async def lifespan(app: FastAPI):
     stuck = db.reset_stuck()
     if stuck:
         log.info("%d yarıda kalmış not yeniden kuyruğa alındı", stuck)
-    tasks = [asyncio.create_task(worker()), asyncio.create_task(daily_backup())]
+    tasks = [
+        asyncio.create_task(worker()),
+        asyncio.create_task(daily_backup()),
+        asyncio.create_task(finance.worker(app)),
+    ]
     log.info("Başladı. Ollama=%s model=%s veri=%s", OLLAMA_URL, DEFAULT_MODEL, DATA_DIR)
     yield
     for t in tasks:
@@ -275,12 +282,14 @@ async def lifespan(app: FastAPI):
 
 # /docs sayfaları kapalı: internete açık sunucuda gereksiz bilgi vermesin.
 app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+app.include_router(finance.router, dependencies=[Depends(require("notes"))])
 
 
 @app.middleware("http")
 async def limits_and_logging(request: Request, call_next):
     length = request.headers.get("content-length")
-    if length and length.isdigit() and int(length) > MAX_BODY_BYTES:
+    limit = finance.MAX_STATEMENT_BYTES + 100_000 if request.url.path == "/finance/statements" else MAX_BODY_BYTES
+    if length and length.isdigit() and int(length) > limit:
         return JSONResponse({"detail": "İstek çok büyük"}, status_code=413)
     start = time.monotonic()
     response = await call_next(request)

@@ -1,0 +1,567 @@
+"""Banka ekstrelerini (PDF, Excel, CSV) işlem listesine çevirir.
+
+Her bankanın düzeni farklı olduğu için tek bir kalıba bağlı değildir:
+- Tablo dosyalarında (xlsx, xls, csv, bankaların "xls" adıyla verdiği HTML tabloları) başlık satırını
+  ("Tarih", "Açıklama", "Tutar", "Borç", "Alacak" ...) bulup sütunları ona göre eşler.
+- PDF'lerde her satırda "tarih ... açıklama ... tutar" kalıbını arar.
+- Bu yollarla işlem bulunamazsa ham metni döndürür; app tarafı modele (Qwen) okutur.
+
+Tutar yönü: Döndürülen `amount` her zaman "paranın çıkışı" yönündedir:
+pozitif = harcama / para çıkışı, negatif = iade / ödeme / gelen para.
+"""
+
+from __future__ import annotations
+
+import csv
+import hashlib
+import io
+import re
+import unicodedata
+from dataclasses import dataclass, field
+from datetime import date, datetime, timedelta
+from decimal import Decimal, InvalidOperation
+from html.parser import HTMLParser
+
+# ---------------------------------------------------------------- Veri tipleri
+
+
+@dataclass
+class RawTxn:
+    date: date
+    description: str
+    amount: Decimal  # pozitif = para çıkışı (harcama), negatif = para girişi (iade/ödeme/gelir)
+    inst_no: int | None = None
+    inst_total: int | None = None
+
+
+@dataclass
+class ParseResult:
+    bank: str | None
+    kind: str | None  # "card" (kredi kartı) | "account" (banka hesabı) | None
+    txns: list[RawTxn] = field(default_factory=list)
+    text: str = ""  # ham metin (model ile okuma ve banka tespiti için)
+    error: str | None = None
+
+
+class StatementError(Exception):
+    pass
+
+
+# ---------------------------------------------------------------- Yardımcılar
+
+_TR_MAP = str.maketrans("çğıöşüÇĞİÖŞÜâîûÂÎÛ", "cgiosuCGIOSUaiuAIU")
+
+
+def ascii_fold(text: str) -> str:
+    """'Açıklama İŞLEM' -> 'aciklama islem' (karşılaştırma için)."""
+    text = text.translate(_TR_MAP)
+    text = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode()
+    return text.lower()
+
+
+_MONTHS = {
+    "oca": 1, "sub": 2, "mar": 3, "nis": 4, "may": 5, "haz": 6,
+    "tem": 7, "agu": 8, "eyl": 9, "eki": 10, "kas": 11, "ara": 12,
+    "jan": 1, "feb": 2, "apr": 4, "jun": 6, "jul": 7, "aug": 8, "sep": 9, "oct": 10, "nov": 11, "dec": 12,
+}
+
+_DATE_NUM = re.compile(r"^(\d{1,2})[./-](\d{1,2})[./-](\d{2,4})$")
+_DATE_ISO = re.compile(r"^(\d{4})-(\d{1,2})-(\d{1,2})")
+_DATE_TEXT = re.compile(r"^(\d{1,2})\s+([a-z]{3})[a-z]*\.?\s+(\d{4})$")
+
+
+def parse_date(value) -> date | None:
+    if isinstance(value, datetime):
+        return value.date()
+    if isinstance(value, date):
+        return value
+    if value is None:
+        return None
+    s = str(value).strip()
+    if not s:
+        return None
+    s = s.split()[0] if _DATE_NUM.match(s.split()[0]) else s  # "03.12.2026 14:22" -> tarih kısmı
+    try:
+        if m := _DATE_NUM.match(s):
+            d, mo, y = int(m[1]), int(m[2]), int(m[3])
+            if y < 100:
+                y += 2000
+            return date(y, mo, d)
+        if m := _DATE_ISO.match(s):
+            return date(int(m[1]), int(m[2]), int(m[3]))
+        if m := _DATE_TEXT.match(ascii_fold(s)):
+            month = _MONTHS.get(m[2])
+            if month:
+                return date(int(m[3]), month, int(m[1]))
+    except ValueError:
+        return None
+    return None
+
+
+_AMOUNT_CLEAN = re.compile(r"(tl|try|₺|usd|eur|\s)", re.IGNORECASE)
+
+
+def parse_amount(value) -> Decimal | None:
+    """'1.234,56' '-45,90' '45,90-' '1,234.56' '+12' '₺ 99,99' -> Decimal"""
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return Decimal(str(round(float(value), 2)))
+    s = _AMOUNT_CLEAN.sub("", str(value))
+    if not s:
+        return None
+    negative = False
+    if s.startswith("(") and s.endswith(")"):
+        negative, s = True, s[1:-1]
+    if s.endswith("-"):
+        negative, s = True, s[:-1]
+    if s.startswith("-"):
+        negative, s = not negative, s[1:]
+    elif s.startswith("+"):
+        s = s[1:]
+    if not re.fullmatch(r"[\d.,]+", s) or not re.search(r"\d", s):
+        return None
+    if "," in s and "." in s:
+        if s.rfind(",") > s.rfind("."):
+            s = s.replace(".", "").replace(",", ".")
+        else:
+            s = s.replace(",", "")
+    elif "," in s:
+        head, _, tail = s.rpartition(",")
+        s = s.replace(",", ".") if len(tail) in (1, 2) and "," not in head else s.replace(",", "")
+    elif "." in s:
+        head, _, tail = s.rpartition(".")
+        if len(tail) == 3 and head:  # 1.234 -> binlik ayıracı
+            s = s.replace(".", "")
+        elif "." in head:
+            s = head.replace(".", "") + "." + tail
+    try:
+        result = Decimal(s)
+    except InvalidOperation:
+        return None
+    return -result if negative else result
+
+
+_INSTALLMENT = [
+    re.compile(r"\b(\d{1,2})\s*/\s*(\d{1,2})\s*\.?\s*(?:taksit|tks|tk)\w*", re.IGNORECASE),
+    re.compile(r"\b(?:taksit|tks)\w*\s*:?\s*(\d{1,2})\s*/\s*(\d{1,2})\b", re.IGNORECASE),
+    re.compile(r"\((\d{1,2})\s*/\s*(\d{1,2})\)"),
+    re.compile(r"\s(\d{1,2})/(\d{1,2})\s*$"),
+]
+
+
+def split_installment(description: str) -> tuple[str, int | None, int | None]:
+    """'TEKNOSA 2/6 TAKSIT' -> ('TEKNOSA', 2, 6)"""
+    for pattern in _INSTALLMENT:
+        m = pattern.search(description)
+        if m:
+            n, total = int(m[1]), int(m[2])
+            if 1 <= n <= total <= 48 and total >= 2:
+                cleaned = (description[: m.start()] + " " + description[m.end():]).strip()
+                return re.sub(r"\s{2,}", " ", cleaned), n, total
+    return description, None, None
+
+
+# ---------------------------------------------------------------- Banka ve ekstre türü
+
+_BANKS = [
+    ("garanti", "Garanti BBVA"), ("bonus", "Garanti BBVA"),
+    ("is bankasi", "İş Bankası"), ("isbank", "İş Bankası"), ("maximum", "İş Bankası"),
+    ("yapi kredi", "Yapı Kredi"), ("yapikredi", "Yapı Kredi"), ("worldcard", "Yapı Kredi"),
+    ("akbank", "Akbank"), ("axess", "Akbank"), ("wings", "Akbank"),
+    ("ziraat", "Ziraat Bankası"), ("bankkart", "Ziraat Bankası"),
+    ("halkbank", "Halkbank"), ("paraf", "Halkbank"),
+    ("vakifbank", "VakıfBank"), ("vakif katilim", "Vakıf Katılım"),
+    ("enpara", "Enpara"), ("qnb", "QNB"), ("finansbank", "QNB"), ("cardfinans", "QNB"),
+    ("denizbank", "DenizBank"), ("teb ", "TEB"), ("ing bank", "ING"), ("hsbc", "HSBC"),
+    ("kuveyt turk", "Kuveyt Türk"), ("albaraka", "Albaraka"), ("sekerbank", "Şekerbank"),
+    ("fibabanka", "Fibabanka"), ("odeabank", "Odeabank"), ("turkiye finans", "Türkiye Finans"),
+    ("papara", "Papara"), ("ininal", "ininal"), ("midas", "Midas"), ("colendi", "Colendi"),
+    ("tosla", "Tosla"), ("param ", "Param"),
+]
+
+
+def detect_bank(text: str, filename: str = "") -> str | None:
+    hay = ascii_fold(f" {filename} {text[:20000]} ")
+    for needle, name in _BANKS:
+        if needle in hay:
+            return name
+    return None
+
+
+def detect_kind(text: str) -> str | None:
+    t = ascii_fold(text[:20000])
+    card = sum(k in t for k in ("kredi karti", "son odeme tarihi", "donem borcu", "asgari", "kart limiti", "hesap kesim"))
+    account = sum(k in t for k in ("bakiye", "iban", "hesap hareketleri", "hesap ozeti", "vadesiz"))
+    if card > account:
+        return "card"
+    if account > card:
+        return "account"
+    return None
+
+
+# Toplam / özet satırları işlem değildir.
+_SUMMARY_WORDS = (
+    "donem borcu", "onceki donem", "asgari", "toplam", "bakiye", "devreden", "limit", "son odeme",
+    "hesap kesim", "kullanilabilir", "faiz orani", "ekstre borcu", "gecen donem", "yeni donem",
+)
+
+
+def _is_summary(description: str) -> bool:
+    d = ascii_fold(description)
+    return any(w in d for w in _SUMMARY_WORDS) and len(d) < 60
+
+
+# ---------------------------------------------------------------- Tablo dosyaları
+
+
+class _HTMLTable(HTMLParser):
+    """Bankaların '.xls' adıyla verdiği HTML tablolarını okur."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.rows: list[list[str]] = []
+        self._row: list[str] | None = None
+        self._cell: list[str] | None = None
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "tr":
+            self._row = []
+        elif tag in ("td", "th") and self._row is not None:
+            self._cell = []
+        elif tag == "br" and self._cell is not None:
+            self._cell.append(" ")
+
+    def handle_endtag(self, tag):
+        if tag in ("td", "th") and self._row is not None and self._cell is not None:
+            self._row.append(re.sub(r"\s+", " ", "".join(self._cell)).strip())
+            self._cell = None
+        elif tag == "tr" and self._row is not None:
+            if any(c for c in self._row):
+                self.rows.append(self._row)
+            self._row = None
+
+    def handle_data(self, data):
+        if self._cell is not None:
+            self._cell.append(data)
+
+
+def _decode_text(data: bytes) -> str:
+    for enc in ("utf-8-sig", "cp1254", "iso-8859-9", "latin-1"):
+        try:
+            return data.decode(enc)
+        except UnicodeDecodeError:
+            continue
+    return data.decode("utf-8", "ignore")
+
+
+def read_rows(filename: str, data: bytes) -> list[list]:
+    name = filename.lower()
+    head = data[:2048].lstrip().lower()
+    if head.startswith(b"<") or b"<table" in head or b"<html" in head:
+        parser = _HTMLTable()
+        parser.feed(_decode_text(data))
+        return parser.rows
+    if data[:4] == b"PK\x03\x04":  # xlsx
+        import openpyxl
+
+        wb = openpyxl.load_workbook(io.BytesIO(data), read_only=True, data_only=True)
+        rows: list[list] = []
+        for ws in wb.worksheets:
+            for row in ws.iter_rows(values_only=True):
+                if any(c not in (None, "") for c in row):
+                    rows.append(list(row))
+        return rows
+    if data[:8] == b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1":  # eski xls
+        import xlrd
+
+        book = xlrd.open_workbook(file_contents=data)
+        rows = []
+        for sheet in book.sheets():
+            for r in range(sheet.nrows):
+                values = []
+                for c in range(sheet.ncols):
+                    cell = sheet.cell(r, c)
+                    if cell.ctype == xlrd.XL_CELL_DATE:
+                        values.append(xlrd.xldate.xldate_as_datetime(cell.value, book.datemode))
+                    else:
+                        values.append(cell.value)
+                if any(v not in (None, "") for v in values):
+                    rows.append(values)
+        return rows
+    # CSV / TXT
+    text = _decode_text(data)
+    sample = text[:5000]
+    try:
+        dialect = csv.Sniffer().sniff(sample, delimiters=";,\t|")
+    except csv.Error:
+        dialect = csv.excel
+        dialect.delimiter = ";" if sample.count(";") > sample.count(",") else ","
+    return [row for row in csv.reader(io.StringIO(text), dialect) if any(c.strip() for c in row)]
+
+
+_H_DATE = ("islem tarihi", "tarih", "date")
+_H_DESC = ("aciklama", "islem detay", "isyeri", "uye isyeri", "detay", "description", "islem", "hareket")
+_H_AMOUNT = ("islem tutari", "tutar", "amount", "tl tutar", "tutari")
+_H_DEBIT = ("borc", "cikan", "harcama")
+_H_CREDIT = ("alacak", "giren", "yatan")
+_H_BALANCE = ("bakiye", "balance")
+_H_INST = ("taksit",)
+
+
+def _cell_text(value) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, float) and value.is_integer():
+        return str(int(value))
+    return str(value).strip()
+
+
+def _find_col(headers: list[str], keys: tuple[str, ...], exclude: set[int], avoid=()) -> int | None:
+    for key in keys:
+        for i, h in enumerate(headers):
+            if i in exclude or not h:
+                continue
+            if key in h and not any(a in h for a in avoid):
+                return i
+    return None
+
+
+def parse_table(rows: list[list]) -> tuple[list[RawTxn], str | None]:
+    """Başlık satırını bulup işlemleri çıkarır. (işlemler, tür) döndürür."""
+    header_idx = None
+    headers: list[str] = []
+    for i, row in enumerate(rows[:60]):
+        folded = [ascii_fold(_cell_text(c)) for c in row]
+        has_date = any(any(k in h for k in _H_DATE) for h in folded)
+        has_amount = any(any(k in h for k in _H_AMOUNT + _H_DEBIT + _H_CREDIT) for h in folded)
+        if has_date and has_amount and sum(1 for h in folded if h) >= 3:
+            header_idx, headers = i, folded
+            break
+
+    if header_idx is None:
+        return _parse_table_by_content(rows), None
+
+    used: set[int] = set()
+    date_col = _find_col(headers, ("islem tarihi",), used)
+    if date_col is None:
+        date_col = _find_col(headers, _H_DATE, used, avoid=("valor", "son odeme"))
+    if date_col is None:
+        date_col = _find_col(headers, _H_DATE, used)
+    used.add(date_col)
+    balance_col = _find_col(headers, _H_BALANCE, used)
+    if balance_col is not None:
+        used.add(balance_col)
+    amount_col = _find_col(headers, _H_AMOUNT, used, avoid=("bakiye", "puan", "bonus", "doviz", "chip", "taksit tutari"))
+    debit_col = credit_col = None
+    if amount_col is None:
+        debit_col = _find_col(headers, _H_DEBIT, used)
+        credit_col = _find_col(headers, _H_CREDIT, used)
+    for c in (amount_col, debit_col, credit_col):
+        if c is not None:
+            used.add(c)
+    desc_col = _find_col(headers, _H_DESC, used)
+    inst_col = _find_col(headers, _H_INST, used | ({desc_col} if desc_col is not None else set()))
+
+    kind = "account" if balance_col is not None or (debit_col is not None and credit_col is not None) else None
+    txns: list[RawTxn] = []
+    for row in rows[header_idx + 1:]:
+        cells = list(row) + [None] * (len(headers) - len(row))
+        d = parse_date(cells[date_col]) if date_col is not None else None
+        if d is None:
+            continue
+        if amount_col is not None:
+            amount = parse_amount(cells[amount_col])
+        else:
+            debit = parse_amount(cells[debit_col]) if debit_col is not None else None
+            credit = parse_amount(cells[credit_col]) if credit_col is not None else None
+            if debit:
+                amount = abs(debit)
+            elif credit:
+                amount = -abs(credit)
+            else:
+                amount = None
+        if amount is None or amount == 0:
+            continue
+        desc = _cell_text(cells[desc_col]) if desc_col is not None else ""
+        if not desc:
+            desc = " ".join(_cell_text(c) for j, c in enumerate(cells) if j not in used and isinstance(c, str))[:120]
+        if _is_summary(desc):
+            continue
+        desc, n, total = split_installment(desc)
+        if inst_col is not None and n is None:
+            m = re.search(r"(\d{1,2})\s*/\s*(\d{1,2})", _cell_text(cells[inst_col]))
+            if m and 1 <= int(m[1]) <= int(m[2]) and int(m[2]) >= 2:
+                n, total = int(m[1]), int(m[2])
+        txns.append(RawTxn(d, desc.strip(), amount, n, total))
+
+    if amount_col is not None and kind == "account":
+        # Hesap dökümünde harcamalar eksi gelir; bizim yönümüzde pozitif olmalı.
+        txns = [RawTxn(t.date, t.description, -t.amount, t.inst_no, t.inst_total) for t in txns]
+    return txns, kind
+
+
+def _parse_table_by_content(rows: list[list]) -> list[RawTxn]:
+    """Başlık yoksa: tarih içeren ilk hücre, en uzun yazı ve sonraki ilk tutar."""
+    txns = []
+    for row in rows:
+        cells = [c for c in row]
+        d_idx = next((i for i, c in enumerate(cells) if parse_date(c)), None)
+        if d_idx is None:
+            continue
+        texts = [(i, _cell_text(c)) for i, c in enumerate(cells) if i != d_idx and isinstance(c, str) and parse_amount(c) is None]
+        desc_i, desc = max(texts, key=lambda t: len(t[1]), default=(None, ""))
+        amount = None
+        for i, c in enumerate(cells):
+            if i in (d_idx, desc_i):
+                continue
+            amount = parse_amount(c)
+            if amount is not None and amount != 0:
+                break
+        if amount is None or not desc or _is_summary(desc):
+            continue
+        desc, n, total = split_installment(desc)
+        txns.append(RawTxn(parse_date(cells[d_idx]), desc, amount, n, total))
+    return txns
+
+
+# ---------------------------------------------------------------- PDF
+
+_AMOUNT_TOKEN = r"[-+]?(?:\d{1,3}(?:[.,]\d{3})+|\d+)[.,]\d{2}\s?-?"
+_PDF_LINE = re.compile(
+    r"^(?P<date>\d{1,2}[./]\d{1,2}[./]\d{2,4})\s+"
+    r"(?:\d{1,2}[./]\d{1,2}[./]\d{2,4}\s+)?"           # ikinci tarih (valör) varsa atla
+    r"(?P<desc>.+?)\s+"
+    rf"(?P<amount>{_AMOUNT_TOKEN})(?:\s*(?:TL|TRY|₺))?"
+    rf"(?:\s+(?P<rest>.*?))?$"
+)
+_AMOUNT_ANY = re.compile(_AMOUNT_TOKEN)
+
+
+def pdf_text(data: bytes) -> str:
+    import pdfplumber
+
+    parts = []
+    with pdfplumber.open(io.BytesIO(data)) as pdf:
+        for page in pdf.pages[:60]:
+            parts.append(page.extract_text(x_tolerance=1.5, y_tolerance=3) or "")
+    return "\n".join(parts)
+
+
+def parse_pdf_lines(text: str) -> tuple[list[RawTxn], bool]:
+    """(işlemler, satırlarda bakiye sütunu var mı)"""
+    txns: list[RawTxn] = []
+    with_balance = 0
+    for raw_line in text.splitlines():
+        line = re.sub(r"\s+", " ", raw_line).strip()
+        m = _PDF_LINE.match(line)
+        if not m:
+            continue
+        d = parse_date(m["date"])
+        amount = parse_amount(m["amount"])
+        if d is None or amount is None or amount == 0:
+            continue
+        desc = m["desc"].strip(" -*")
+        rest = m["rest"] or ""
+        if _AMOUNT_ANY.search(rest):
+            with_balance += 1
+        if not desc or _is_summary(desc):
+            continue
+        desc, n, total = split_installment(desc)
+        txns.append(RawTxn(d, desc, amount, n, total))
+    return txns, with_balance > len(txns) / 2 if txns else False
+
+
+# ---------------------------------------------------------------- Giriş noktası
+
+
+def parse_statement(filename: str, data: bytes) -> ParseResult:
+    if not data:
+        raise StatementError("Dosya boş.")
+    is_pdf = data[:5] == b"%PDF-" or filename.lower().endswith(".pdf")
+    if is_pdf:
+        try:
+            text = pdf_text(data)
+        except Exception as e:  # bozuk / şifreli PDF
+            raise StatementError(f"PDF okunamadı (şifreli ya da bozuk olabilir): {e.__class__.__name__}")
+        if len(text.strip()) < 40:
+            raise StatementError(
+                "PDF'te yazı bulunamadı (taranmış görüntü olabilir). Bankadan Excel/CSV ya da e-ekstre PDF'ini indirip dene."
+            )
+        txns, with_balance = parse_pdf_lines(text)
+        kind = detect_kind(text)
+        if with_balance:
+            kind = "account"
+        if kind == "account":
+            # Hesap dökümünde para çıkışı eksi yazılır.
+            negatives = sum(1 for t in txns if t.amount < 0)
+            if negatives > len(txns) / 3:
+                txns = [RawTxn(t.date, t.description, -t.amount, t.inst_no, t.inst_total) for t in txns]
+        return ParseResult(detect_bank(text, filename), kind, txns, text)
+
+    try:
+        rows = read_rows(filename, data)
+    except Exception as e:
+        raise StatementError(f"Dosya okunamadı ({e.__class__.__name__}). PDF, Excel (xlsx/xls) ya da CSV yükle.")
+    head = data[:2048].lstrip().lower()
+    is_binary_sheet = data[:4] == b"PK\x03\x04" or data[:8] == b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
+    if is_binary_sheet or head.startswith(b"<") or b"<table" in head:
+        text = "\n".join(" | ".join(_cell_text(c) for c in row) for row in rows)
+    else:
+        text = _decode_text(data)  # CSV/TXT: modele dosyanın kendisi gitsin (ayırıcı tahmini bozmasın)
+    txns, kind = parse_table(rows)
+    kind = kind or detect_kind(text)
+    return ParseResult(detect_bank(text, filename), kind, txns, text)
+
+
+def _compact(text: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", ascii_fold(text))[:40]
+
+
+def fingerprint(t: RawTxn, occurrence: int) -> str:
+    key = f"{t.date.isoformat()}|{t.amount:.2f}|{_compact(t.description)}|{t.inst_no}/{t.inst_total}|{occurrence}"
+    return hashlib.sha1(key.encode()).hexdigest()
+
+
+def with_fingerprints(txns: list[RawTxn]) -> list[tuple[RawTxn, str]]:
+    """Aynı ekstrede aynı gün aynı tutarda iki gerçek işlem olabilir: sıra numarası eklenir."""
+    seen: dict[str, int] = {}
+    out = []
+    for t in txns:
+        base = f"{t.date}|{t.amount:.2f}|{_compact(t.description)}"
+        n = seen.get(base, 0)
+        seen[base] = n + 1
+        out.append((t, fingerprint(t, n)))
+    return out
+
+
+def chunk_text(text: str, size: int = 2500) -> list[str]:
+    """Model ile okumak için metni satır sınırlarından böler."""
+    chunks, current = [], []
+    length = 0
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        if length + len(line) > size and current:
+            chunks.append("\n".join(current))
+            current, length = [], 0
+        current.append(line)
+        length += len(line) + 1
+    if current:
+        chunks.append("\n".join(current))
+    return chunks
+
+
+def amount_appears(text: str, amount: Decimal) -> bool:
+    """Modelin bulduğu tutar metinde gerçekten geçiyor mu? (uydurmayı önlemek için)"""
+    a = abs(amount).quantize(Decimal("0.01"))
+    whole, frac = f"{a:.2f}".split(".")
+    with_dots = f"{int(whole):,}".replace(",", ".")
+    candidates = {f"{whole},{frac}", f"{with_dots},{frac}", f"{whole}.{frac}", f"{int(whole):,}.{frac}"}
+    flat = text.replace(" ", "")
+    return any(c in flat for c in candidates)
+
+
+def recent_cutoff(today: date | None = None) -> date:
+    """Çok eski ya da gelecekteki tarihleri ele (yanlış okunmuş satırlar)."""
+    return (today or date.today()) - timedelta(days=3 * 366)

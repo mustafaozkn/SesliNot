@@ -113,11 +113,13 @@ struct ServerAPI: Sendable {
 
     // MARK: - HTTP
 
-    private func send(
+    func send(
         _ method: String,
         _ path: String,
         query: [URLQueryItem] = [],
-        body: (any Encodable)? = nil
+        body: (any Encodable)? = nil,
+        rawBody: Data? = nil,
+        contentType: String? = nil
     ) async throws -> Data {
         guard var components = Self.baseComponents(from: baseURL) else { throw ServerError.invalidURL }
         components.path += path
@@ -132,6 +134,9 @@ struct ServerAPI: Sendable {
             let encoder = JSONEncoder()
             encoder.dateEncodingStrategy = .iso8601
             request.httpBody = try encoder.encode(body)
+        } else if let rawBody {
+            request.setValue(contentType ?? "application/octet-stream", forHTTPHeaderField: "Content-Type")
+            request.httpBody = rawBody
         }
 
         let config = URLSessionConfiguration.ephemeral
@@ -155,7 +160,7 @@ struct ServerAPI: Sendable {
         return data
     }
 
-    private func decode<T: Decodable>(_ data: Data) throws -> T {
+    func decode<T: Decodable>(_ data: Data) throws -> T {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         do {
