@@ -197,6 +197,7 @@
 				CURRENT_PROJECT_VERSION = 1;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = Config/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "Sesli Not";
 				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Sesli Not, söylediklerini kaydedip yazıya çevirmek için mikrofonu kullanır.";
 				INFOPLIST_KEY_NSSpeechRecognitionUsageDescription = "Konuşmanı yazıya çevirmek için Apple konuşma tanıma kullanılır. Mümkün olduğunda tanıma cihaz üzerinde yapılır.";
@@ -231,6 +232,7 @@
 				CURRENT_PROJECT_VERSION = 1;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = Config/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "Sesli Not";
 				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Sesli Not, söylediklerini kaydedip yazıya çevirmek için mikrofonu kullanır.";
 				INFOPLIST_KEY_NSSpeechRecognitionUsageDescription = "Konuşmanı yazıya çevirmek için Apple konuşma tanıma kullanılır. Mümkün olduğunda tanıma cihaz üzerinde yapılır.";

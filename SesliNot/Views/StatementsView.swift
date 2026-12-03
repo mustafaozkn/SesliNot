@@ -43,7 +43,7 @@ struct StatementsView: View {
                         Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
                     }
                 } footer: {
-                    Text("Bankanın uygulamasından ya da internet şubesinden ekstreyi PDF, Excel (xlsx/xls) veya CSV olarak indir, “Dosyalar”a kaydet ve buradan seç. Banka adı otomatik bulunur. Aynı ekstreyi iki kez yüklersen işlemler iki kez sayılmaz.")
+                    Text("En kolayı: banka uygulamasında ekstreyi ya da dönem içi işlemleri PDF/Excel olarak paylaş ve listeden **Sesli Not**'u seç. Ya da dosyayı “Dosyalar”a kaydedip buradan seç. Banka adı otomatik bulunur. Aynı işlemler iki kez sayılmaz.")
                 }
 
                 if !statements.isEmpty {
@@ -76,6 +76,11 @@ struct StatementsView: View {
                 case .failure(let err): error = err.localizedDescription
                 }
             }
+            // Paylaş menüsünden gelen dosyaları hemen gönder.
+            .task { await uploadIncoming() }
+            .onChange(of: IncomingStatements.shared.files.count) { _, count in
+                if count > 0 { Task { await uploadIncoming() } }
+            }
             // Ekstre işlenirken birkaç saniyede bir durumu yenile.
             .task(id: isProcessing) {
                 await load()
@@ -94,6 +99,13 @@ struct StatementsView: View {
         } catch {
             self.error = errorText(error)
         }
+    }
+
+    private func uploadIncoming() async {
+        let urls = IncomingStatements.shared.take()
+        guard !urls.isEmpty else { return }
+        await upload(urls)
+        urls.forEach(IncomingStatements.cleanUp)
     }
 
     private func upload(_ urls: [URL]) async {

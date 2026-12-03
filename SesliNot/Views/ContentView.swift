@@ -3,13 +3,20 @@ import SwiftUI
 /// Ana ekran: iki sekme — Notlar ve Harcamalar.
 struct ContentView: View {
     @Environment(\.scenePhase) private var scenePhase
+    @State private var tab = 0
 
     var body: some View {
-        TabView {
+        TabView(selection: $tab) {
             NotesTab()
                 .tabItem { Label("Notlar", systemImage: "note.text") }
+                .tag(0)
             FinanceView()
                 .tabItem { Label("Harcamalar", systemImage: "turkishlirasign.circle") }
+                .tag(1)
+        }
+        // Paylaş > Sesli Not ile gelen ekstre: Harcamalar sekmesine geç, Ekstreler ekranı gönderir.
+        .onOpenURL { url in
+            if IncomingStatements.shared.receive(url) { tab = 1 }
         }
         // Uygulama açıkken bilgisayarla eşitle: bekleyen iş varsa birkaç saniyede bir, yoksa yarım dakikada bir.
         .task(id: scenePhase) {

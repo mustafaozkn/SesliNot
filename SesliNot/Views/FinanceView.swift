@@ -88,6 +88,10 @@ struct FinanceView: View {
             }
         }
         .task { await store.load() }
+        .onAppear { if !IncomingStatements.shared.files.isEmpty { showStatements = true } }
+        .onChange(of: IncomingStatements.shared.files.count) { _, count in
+            if count > 0 { showStatements = true }
+        }
         .sheet(isPresented: $showAddExpense, onDismiss: { Task { await store.load() } }) {
             AddExpenseView()
         }

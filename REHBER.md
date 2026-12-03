@@ -678,12 +678,14 @@ Son komutta hata görmemelisin. `config.env`, `keys.json` ve notların bu işlem
 ## H3. iPhone uygulamasını güncelle
 Xcode'da **Integrate > Pull…** yap, sonra ▶︎ ile telefona kur.
 
-Yeni dosyalar: `Models/PendingExpense.swift`, `Services/FinanceAPI.swift`, `ExpenseParser.swift`, `ExpenseSync.swift`, `FinanceStore.swift`, `Views/FinanceView.swift`, `TransactionsView.swift`, `StatementsView.swift`, `AddExpenseView.swift`, `BudgetsView.swift`, `Intents/AddExpenseIntent.swift`. Projeyi GitHub'dan klonladıysan bunlar kendiliğinden gelir.
+Yeni dosyalar: `Models/PendingExpense.swift`, `Services/FinanceAPI.swift`, `ExpenseParser.swift`, `ExpenseSync.swift`, `FinanceStore.swift`, `Views/FinanceView.swift`, `TransactionsView.swift`, `StatementsView.swift`, `AddExpenseView.swift`, `BudgetsView.swift`, `Intents/AddExpenseIntent.swift`, `Services/IncomingStatements.swift` ve proje klasöründe `Config/Info.plist` (Paylaş menüsü için). Projeyi GitHub'dan klonladıysan bunlar kendiliğinden gelir.
 
 ## H4. Kullanım
 **Ekstre yükleme:**
-1. Banka uygulamasında ekstreyi PDF/Excel olarak indir. iPhone'da paylaş menüsünden **Dosyalar'a Kaydet**'i seç (Sesli Not şimdilik paylaş menüsünde çıkmaz).
-2. Sesli Not > **Harcamalar** > **Ekstre yükle** > **Dosyalardan ekstre seç**. Birden fazla dosya seçebilirsin.
+1. Banka uygulamasında kredi kartı ekstresini ya da **dönem içi işlemleri** PDF/Excel olarak paylaş (paylaş simgesi: kutudan çıkan ok).
+2. Açılan listede **Sesli Not**'a dokun. Uygulama açılır, Harcamalar > Ekstreler ekranına geçer ve dosyayı kendiliğinden bilgisayara gönderir.
+   - Listede Sesli Not yoksa: uygulama sırasını sağa kaydır, en sondaki **Diğer**'e dokun ve Sesli Not'u bul. Orada **Düzenle** ile Sesli Not'u öne de alabilirsin.
+   - Diğer yol: dosyayı **Dosyalar'a Kaydet**, sonra Sesli Not > **Harcamalar** > **Ekstre yükle** > **Dosyalardan ekstre seç**.
 3. Listede "Bilgisayar okuyor ve sınıflıyor…" yazar. Ekran kartında bu birkaç saniye ile birkaç dakika sürer. Bitince banka adı, tarih aralığı ve işlem sayısı görünür.
 4. Aynı ekstreyi ikinci kez yüklersen işlemler iki kez sayılmaz.
 5. Okunamayan bir ekstrede kırmızı hata görünür. Sola kaydırıp **Yeniden oku** diyebilir ya da bankadan başka biçimde (ör. PDF yerine Excel) indirip deneyebilirsin. Şifreli PDF okunamaz.
