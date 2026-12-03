@@ -10,11 +10,14 @@ CATEGORIES = [
     "Market", "Yeme-içme", "Yemek siparişi", "Ulaşım", "Akaryakıt", "Fatura", "Abonelik",
     "Online alışveriş", "Giyim", "Elektronik", "Sağlık", "Kişisel bakım", "Ev", "Eğitim",
     "Eğlence", "Seyahat", "Kira", "Nakit çekim", "Havale/EFT", "Vergi/Harç", "Banka masrafı",
-    "Bağış", "Diğer",
+    "Bağış", "Borç taksiti", "Diğer",
 ]
 
 # (anahtar kelime, kategori) — açıklamanın ASCII küçük harf halinde aranır. Sıra önemli: ilk eşleşen kazanır.
 KEYWORDS: list[tuple[str, str]] = [
+    # Kart borcu / nakit avans (önce: "taksitlendir" içinde "taksi" geçiyor)
+    ("ekstre taksitlendir", "Borç taksiti"), ("borc taksitlendir", "Borç taksiti"), ("borc erteleme", "Borç taksiti"),
+    ("bakiye taksitlendir", "Borç taksiti"), ("nakit avans", "Nakit çekim"), ("taksitli nakit", "Nakit çekim"),
     # Yemek siparişi (marketlerden önce: "getir yemek", "trendyol yemek")
     ("yemeksepeti", "Yemek siparişi"), ("getir yemek", "Yemek siparişi"), ("getiryemek", "Yemek siparişi"),
     ("trendyol yemek", "Yemek siparişi"), ("trendyolyemek", "Yemek siparişi"), ("migros yemek", "Yemek siparişi"),
@@ -47,7 +50,7 @@ KEYWORDS: list[tuple[str, str]] = [
     ("istanbulkart", "Ulaşım"), ("ankarakart", "Ulaşım"), ("izmirim", "Ulaşım"), ("bitaksi", "Ulaşım"),
     ("uber", "Ulaşım"), ("martı", "Ulaşım"), ("marti ", "Ulaşım"), ("hgs ", "Ulaşım"), ("ogs ", "Ulaşım"),
     ("otopark", "Ulaşım"), ("ispark", "Ulaşım"), ("metro istanbul", "Ulaşım"), ("tcdd", "Ulaşım"),
-    ("taksi", "Ulaşım"), ("otoyol", "Ulaşım"), ("kopru", "Ulaşım"),
+    ("taksi ", "Ulaşım"), ("otoyol", "Ulaşım"), ("kopru", "Ulaşım"),
     # Seyahat
     ("thy ", "Seyahat"), ("turk hava", "Seyahat"), ("pegasus", "Seyahat"), ("ajet", "Seyahat"),
     ("sunexpress", "Seyahat"), ("obilet", "Seyahat"), ("enuygun", "Seyahat"), ("booking", "Seyahat"),
@@ -105,7 +108,7 @@ KEYWORDS: list[tuple[str, str]] = [
 # Sadece kelimenin tamamıyla eşleşmesi gereken kısa anahtarlar (ör. "po" kelimesi "pos"un içinde geçmesin).
 _WORD_ONLY = {
     "po ", "bp ", "bim ", "tod ", "gain ", "mavi ", "flo ", "fast ", "gib ", "marti ", "eft ", "atm ",
-    "kira ", "total ", "thy ", "hgs ", "ogs ", "kurs ",
+    "kira ", "taksi ", "total ", "thy ", "hgs ", "ogs ", "kurs ",
 }
 
 _CARD_PAYMENT = (

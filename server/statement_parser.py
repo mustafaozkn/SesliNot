@@ -32,6 +32,7 @@ class RawTxn:
     amount: Decimal  # pozitif = para çıkışı (harcama), negatif = para girişi (iade/ödeme/gelir)
     inst_no: int | None = None
     inst_total: int | None = None
+    hint: str | None = None  # bankanın ekstrede verdiği bölüm başlığından kategori ("Akaryakıt", "Cafe & Restaurant")
 
 
 @dataclass
@@ -435,14 +436,21 @@ def _parse_table_by_content(rows: list[list]) -> list[RawTxn]:
 # ---------------------------------------------------------------- PDF
 
 _AMOUNT_TOKEN = r"[-+]?(?:\d{1,3}(?:[.,]\d{3})+|\d+)[.,]\d{2}\s?-?"
+_DATE_PART = r"(?:\d{1,2}[./]\d{1,2}[./]\d{2,4}|\d{1,2}\s+[^\W\d_]{3,9}\.?\s+\d{4})"
 _PDF_LINE = re.compile(
-    r"^(?P<date>\d{1,2}[./]\d{1,2}[./]\d{2,4})\s+"
-    r"(?:\d{1,2}[./]\d{1,2}[./]\d{2,4}\s+)?"           # ikinci tarih (valör) varsa atla
-    r"(?P<desc>.+?)\s+"
-    rf"(?P<amount>{_AMOUNT_TOKEN})(?:\s*(?:TL|TRY|₺))?"
-    rf"(?:\s+(?P<rest>.*?))?$"
+    rf"^(?P<date>{_DATE_PART})\s+"
+    rf"(?:{_DATE_PART}\s+)?"                      # ikinci tarih (valör) varsa atla
+    r"(?P<body>.+)$"
 )
-_AMOUNT_ANY = re.compile(_AMOUNT_TOKEN)
+_AMOUNT_ANY = re.compile(r"(?<![\d.,])" + _AMOUNT_TOKEN + r"(?:\+(?!\s?\d))?")
+# "1.874,75x4=7.499,00 4.Taksit 1.874,75" (Garanti): aylık tutar x taksit sayısı = toplam, kaçıncı taksit
+_INSTALLMENT_X = re.compile(r"[\d.,]+\s*[xX]\s*(\d{1,2})\s*=\s*[\d.,]+(?:\s+(\d{1,2})\s*\.?\s*taksit)?", re.IGNORECASE)
+_PDF_JUNK = re.compile(r"\bb+o+s+l+u+k+\b", re.IGNORECASE)  # bazı PDF'lerdeki görünmez "boşluk" yazıları
+# Tarihsiz faiz / vergi / ücret satırları (kredi kartı ekstresi): "DÖNEM FAİZİ 461,28", "KKDF + BSMV 138,38"
+_FEE_LINE = re.compile(
+    r"^(donem faizi|akdi faiz|gecikme faizi|nakit avans faizi|kkdf|bsmv|kart ucreti|yillik (?:kart |uyelik )?ucret\w*|"
+    r"uyelik ucreti|nakit avans ucreti|hesap isletim ucreti)[a-z +/.]*?\s+([\d.,]+,\d{2})\s*$"
+)
 
 
 def pdf_text(data: bytes) -> str:
@@ -455,27 +463,74 @@ def pdf_text(data: bytes) -> str:
     return "\n".join(parts)
 
 
-def parse_pdf_lines(text: str) -> tuple[list[RawTxn], bool]:
-    """(işlemler, satırlarda bakiye sütunu var mı)"""
+def _signed(token: str) -> Decimal | None:
+    """Kart ekstresinde sonu '+' olan tutar (ör. ödeme '54.579,00+') karta giren paradır."""
+    t = token.strip()
+    if t.endswith("+"):
+        v = parse_amount(t[:-1])
+        return -v if v is not None else None
+    return parse_amount(t)
+
+
+# Bazı bankalar (ör. Garanti) harcamaları sektör başlıkları altında listeler.
+_SECTION_HINTS = {
+    "akaryakit": "Akaryakıt", "benzin": "Akaryakıt", "cafe & restaurant": "Yeme-içme", "cafe & restoran": "Yeme-içme",
+    "restoran": "Yeme-içme", "restaurant": "Yeme-içme", "pastane": "Yeme-içme", "fast food": "Yeme-içme",
+    "supermarket": "Market", "market": "Market", "gida": "Market", "giyim": "Giyim", "giyim & aksesuar": "Giyim",
+    "elektronik": "Elektronik", "beyaz esya": "Elektronik", "saglik": "Sağlık", "eczane": "Sağlık",
+    "kozmetik": "Kişisel bakım", "egitim": "Eğitim", "kirtasiye": "Eğitim", "seyahat": "Seyahat",
+    "turizm": "Seyahat", "konaklama": "Seyahat", "havayolu": "Seyahat", "ulasim": "Ulaşım",
+    "eglence": "Eğlence", "eglence/sanat": "Eğlence", "mobilya & dekorasyon": "Ev", "yapi market": "Ev",
+    "telekomunikasyon": "Fatura", "e-ticaret": "Online alışveriş", "online alisveris": "Online alışveriş",
+}
+
+
+def parse_pdf_lines(text: str, kind: str | None = None, cutoff: date | None = None) -> tuple[list[RawTxn], bool]:
+    """(işlemler, satırlarda bakiye sütunu var mı)
+
+    Kredi kartında satırın SON tutarı işlem tutarıdır (öncekiler bonus, taksit toplamı vb. olabilir).
+    Hesap dökümünde İLK tutar işlem tutarı, sonraki bakiyedir."""
     txns: list[RawTxn] = []
     with_balance = 0
+    section: str | None = None
     for raw_line in text.splitlines():
-        line = re.sub(r"\s+", " ", raw_line).strip()
+        line = _PDF_JUNK.sub(" ", raw_line)
+        line = re.sub(r"\s+", " ", line).strip()
         m = _PDF_LINE.match(line)
         if not m:
+            folded = ascii_fold(line)
+            if folded in _SECTION_HINTS:
+                section = _SECTION_HINTS[folded]
+                continue
+            if "harcama" in folded or "nakit avans" in folded or "taksit" in folded:
+                section = None
+            if kind == "card" and cutoff and "%" not in line and (f := _FEE_LINE.match(ascii_fold(line))):
+                amount = parse_amount(f[2])
+                if amount:
+                    txns.append(RawTxn(cutoff, line[: line.rfind(f[2])].strip() or f[1].upper(), amount))
             continue
         d = parse_date(m["date"])
-        amount = parse_amount(m["amount"])
-        if d is None or amount is None or amount == 0:
+        body = m["body"]
+        tokens = list(_AMOUNT_ANY.finditer(body))
+        if d is None or not tokens:
             continue
-        desc = m["desc"].strip(" -*")
-        rest = m["rest"] or ""
-        if _AMOUNT_ANY.search(rest):
-            with_balance += 1
-        if not desc or _is_summary(desc):
+        desc = body[: tokens[0].start()].strip(" -*")
+        n = total = None
+        if kind == "card":
+            amount = _signed(tokens[-1][0])
+            if ix := _INSTALLMENT_X.search(body):
+                total = int(ix[1])
+                n = int(ix[2]) if ix[2] else None
+        else:
+            amount = parse_amount(tokens[0][0])
+            if len(tokens) > 1:
+                with_balance += 1
+        if amount is None or amount == 0 or not desc or _is_summary(desc):
             continue
-        desc, n, total = split_installment(desc)
-        txns.append(RawTxn(d, desc, amount, n, total))
+        desc, n2, total2 = split_installment(desc)
+        if n is None or total is None or not (1 <= n <= total):
+            n, total = (n2, total2) if n2 else (None, None)
+        txns.append(RawTxn(d, desc, amount, n, total, section))
     return txns, with_balance > len(txns) / 2 if txns else False
 
 
@@ -524,7 +579,7 @@ def statement_meta(text: str, kind: str | None) -> dict:
     meta["cutoff_date"] = parse_date(_after(folded, ("hesap kesim tarihi", "kesim tarihi", "ekstre tarihi"), _DATE_TOKEN))
     meta["due_date"] = parse_date(_after(folded, ("son odeme tarihi",), _DATE_TOKEN))
     total = _after(folded, ("donem borcu", "toplam borc", "ekstre borcu"), _MONEY_TOKEN)
-    minimum = _after(folded, ("asgari odeme tutari", "asgari odeme"), _MONEY_TOKEN)
+    minimum = _after(folded, ("asgari odeme tutari", "asgari odeme", "min. odeme tutari", "minimum odeme tutari", "min odeme tutari"), _MONEY_TOKEN)
     meta["statement_total"] = abs(parse_amount(total)) if total and parse_amount(total) is not None else None
     meta["min_payment"] = abs(parse_amount(minimum)) if minimum and parse_amount(minimum) is not None else None
     if kind == "account":
@@ -563,9 +618,10 @@ def _parse_statement(filename: str, data: bytes) -> ParseResult:
             raise StatementError(
                 "PDF'te yazı bulunamadı (taranmış görüntü olabilir). Bankadan Excel/CSV ya da e-ekstre PDF'ini indirip dene."
             )
-        txns, with_balance = parse_pdf_lines(text)
         kind = detect_kind(text)
-        if with_balance:
+        cutoff = statement_meta(text, kind)["cutoff_date"] if kind == "card" else None
+        txns, with_balance = parse_pdf_lines(text, kind, cutoff)
+        if with_balance and kind != "card":
             kind = "account"
         if kind == "account":
             # Hesap dökümünde para çıkışı eksi yazılır.

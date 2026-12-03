@@ -380,7 +380,7 @@ enum FinanceCategories {
         "Market", "Yeme-içme", "Yemek siparişi", "Ulaşım", "Akaryakıt", "Fatura", "Abonelik",
         "Online alışveriş", "Giyim", "Elektronik", "Sağlık", "Kişisel bakım", "Ev", "Eğitim",
         "Eğlence", "Seyahat", "Kira", "Nakit çekim", "Havale/EFT", "Vergi/Harç", "Banka masrafı",
-        "Bağış", "Diğer",
+        "Bağış", "Borç taksiti", "Diğer",
     ]
     static let uncategorized = "Kategorisiz"
 
@@ -408,6 +408,7 @@ enum FinanceCategories {
         case "Vergi/Harç": "building.columns"
         case "Banka masrafı": "percent"
         case "Bağış": "heart"
+        case "Borç taksiti": "arrow.triangle.2.circlepath"
         case "Diğer": "ellipsis.circle"
         default: "questionmark.circle"
         }

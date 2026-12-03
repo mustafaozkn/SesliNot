@@ -47,6 +47,7 @@ from statement_parser import (
     recent_cutoff,
     split_installment,
     with_fingerprints,
+    _is_summary,
 )
 
 log = logging.getLogger("sesli-ai.finance")
@@ -164,7 +165,7 @@ async def extract_with_model(http, text: str) -> list[RawTxn]:
             except Exception:
                 continue
             desc = str(item.get("description") or "").strip()
-            if not d or not desc or amount == 0 or not amount_appears(chunk, amount):
+            if not d or not desc or amount == 0 or not amount_appears(chunk, amount) or _is_summary(desc):
                 continue  # metinde geçmeyen tutar = uydurma, alma
             desc, n, total = split_installment(desc)
             inst = re.match(r"^\s*(\d{1,2})\s*/\s*(\d{1,2})\s*$", str(item.get("installment") or ""))
@@ -223,6 +224,8 @@ async def process_statement(http, row) -> None:
             amount = float(t.amount)
             kind = classify_kind(t.description, amount, result.kind)
             category, source = _categorize(t.description, kind)
+            if category is None and t.hint and kind in ("expense", "refund"):
+                category, source = t.hint, "bank"
             added = fdb.insert_txn(
                 statement_id=statement_id,
                 date=t.date.isoformat(),
@@ -343,6 +346,9 @@ def recurring_payments() -> list[dict]:
             per_month[month_of(r["date"])] += r["amount"]
         if len(per_month) < 2:
             continue
+        span = (date.fromisoformat(items[-1]["date"]) - date.fromisoformat(items[0]["date"])).days
+        if span < 25:
+            continue  # ör. 30 Ekim ve 8 Kasım: iki ay ama düzenli ödeme değil
         category = items[-1]["category"]
         totals = list(per_month.values())
         steady = max(totals) <= min(totals) * 1.35 and len(items) <= len(per_month) * 1.5
@@ -422,7 +428,7 @@ def _warnings(month_rows: list, month: str) -> list[str]:
     history = [r["amount"] for r in _expense_rows(add_months(month, -3), month) if r["kind"] == "expense"]
     if len(history) >= 10:
         median = statistics.median(history)
-        big = [r for r in expenses if r["amount"] >= max(1000, median * 5) and r["inst_no"] is None
+        big = [r for r in expenses if r["amount"] >= max(3000, median * 8) and r["inst_no"] is None
                and r["category"] not in ("Kira", "Vergi/Harç")]
         for r in sorted(big, key=lambda r: -r["amount"])[:3]:
             out.append(f"Büyük harcama: {r['merchant']} {tl(r['amount'])} ({short_date(r['date'])}).")
