@@ -34,6 +34,7 @@ from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field, ValidationError
 
+import activity
 import finance
 from db import NoteDB
 from prompts import NOTE_SCHEMA, NOTE_SYSTEM_PROMPT, note_user_prompt
@@ -231,7 +232,8 @@ async def worker() -> None:
         db.mark_processing(note_id)
         started = time.monotonic()
         try:
-            result = await run_edit(row["raw_text"])
+            with activity.track("not düzenleme", "not"):
+                result = await run_edit(row["raw_text"])
             db.mark_edited(note_id, result.model_dump())
             log.info("Not düzenlendi %s (%.1f sn)", note_id[:8], time.monotonic() - started)
         except EditFailure as e:
@@ -265,6 +267,7 @@ async def daily_backup() -> None:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     app.state.http = httpx.AsyncClient(timeout=httpx.Timeout(OLLAMA_TIMEOUT, connect=5))
+    activity.reset()
     stuck = db.reset_stuck()
     if stuck:
         log.info("%d yarıda kalmış not yeniden kuyruğa alındı", stuck)
@@ -380,9 +383,10 @@ class EditRequest(BaseModel):
 
 
 @app.post("/notes/edit", response_model=EditedNote)
-async def edit_once(req: EditRequest, _: str = Depends(require("chat"))) -> EditedNote:
+async def edit_once(req: EditRequest, who: str = Depends(require("chat"))) -> EditedNote:
     try:
-        return await run_edit(req.text)
+        with activity.track(who, "metin düzenleme"):
+            return await run_edit(req.text)
     except EditFailure as e:
         raise HTTPException(e.status, e.message)
 
@@ -400,7 +404,7 @@ async def list_models(_: str = Depends(require("chat"))):
 
 
 @app.post("/v1/chat/completions")
-async def chat_completions(request: Request, _: str = Depends(require("chat"))):
+async def chat_completions(request: Request, who: str = Depends(require("chat"))):
     try:
         body = await request.json()
     except ValueError:
@@ -412,26 +416,37 @@ async def chat_completions(request: Request, _: str = Depends(require("chat"))):
 
     http: httpx.AsyncClient = app.state.http
     url = f"{OLLAMA_URL}/v1/chat/completions"
+    job = activity.start(who, "sohbet")
     try:
         if not body.get("stream"):
             r = await http.post(url, json=body)
+            activity.end(job, r.status_code == 200)
             return Response(r.content, status_code=r.status_code, media_type="application/json")
         upstream = await http.send(http.build_request("POST", url, json=body), stream=True)
     except httpx.ConnectError:
+        activity.end(job, False)
         raise HTTPException(503, "Ollama'ya ulaşılamadı")
     except httpx.TimeoutException:
+        activity.end(job, False)
         raise HTTPException(504, "Model zamanında yanıt vermedi")
+    except BaseException:
+        activity.end(job, False)
+        raise
 
     if upstream.status_code != 200:
         content = await upstream.aread()
         await upstream.aclose()
+        activity.end(job, False)
         return Response(content, status_code=upstream.status_code, media_type="application/json")
 
     async def relay():
+        ok = False
         try:
             async for chunk in upstream.aiter_raw():
                 yield chunk
+            ok = True
         finally:
             await upstream.aclose()
+            activity.end(job, ok)
 
     return StreamingResponse(relay(), media_type="text/event-stream")

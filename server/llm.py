@@ -7,6 +7,8 @@ import os
 
 import httpx
 
+import activity
+
 OLLAMA_URL = os.getenv("OLLAMA_URL", "http://127.0.0.1:11434").rstrip("/")
 DEFAULT_MODEL = os.getenv("DEFAULT_MODEL", "qwen3:8b")
 NUM_CTX = int(os.getenv("NUM_CTX", "4096"))
@@ -29,7 +31,12 @@ class LLMError(Exception):
         self.retryable = retryable
 
 
-async def chat_json(http: httpx.AsyncClient, system: str, user: str, schema: dict) -> dict:
+async def chat_json(http: httpx.AsyncClient, system: str, user: str, schema: dict, what: str = "harcama") -> dict:
+    with activity.track("harcamalar", what):
+        return await _chat_json(http, system, user, schema)
+
+
+async def _chat_json(http: httpx.AsyncClient, system: str, user: str, schema: dict) -> dict:
     payload = {
         "model": DEFAULT_MODEL,
         "stream": False,

@@ -7,7 +7,9 @@
 Veritabanlarını yalnızca okur; sunucuya dokunmaz.
 """
 
+import json
 import os
+import time
 import sqlite3
 import subprocess
 from datetime import datetime, timezone
@@ -90,6 +92,32 @@ def finance() -> None:
     print(f"  Kategori bekleyen yer: {n}" + ("  (model sırayla sınıflıyor)" if n else ""))
 
 
+def requests() -> None:
+    print("── MODEL İSTEKLERİ (not, harcama, sohbet) " + "─" * 22)
+    path = DATA / "activity.json"
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, ValueError):
+        print("  (henüz kayıt yok — sunucu yeni sürümle yeniden başlatılmalı)")
+        return
+    now = time.time()
+    active = sorted(data.get("active", []), key=lambda a: a["started"])
+    if not active:
+        print("  Şu an modelde iş yok.")
+    for i, a in enumerate(active):
+        state = "ÇALIŞIYOR" if i == 0 else "SIRADA"
+        print(f"  {state:10} {int(now - a['started']):>4} sn   {a['who'][:20]:20} {a['what']}")
+    if len(active) > 1:
+        print("  (Ollama istekleri tek tek işler; en eskisi çalışıyor, diğerleri bekliyor.)")
+    recent = data.get("recent", [])[:8]
+    if recent:
+        print("  Son bitenler:")
+    for r in recent:
+        mark = "✓" if r.get("ok") else "✗"
+        when = datetime.fromtimestamp(r["started"]).strftime("%H:%M:%S")
+        print(f"    {mark} {when}  {r['seconds']:>6.1f} sn   {r['who'][:20]:20} {r['what']}")
+
+
 def model() -> None:
     print("── MODEL (ollama ps) " + "─" * 39)
     try:
@@ -112,4 +140,5 @@ if __name__ == "__main__":
     print(datetime.now().strftime("%H:%M:%S"), "· Sesli Not sunucu durumu")
     notes()
     finance()
+    requests()
     model()

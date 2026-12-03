@@ -154,7 +154,7 @@ async def extract_with_model(http, text: str) -> list[RawTxn]:
     found: list[RawTxn] = []
     for chunk in chunk_text(text)[:25]:
         try:
-            data = await chat_json(http, EXTRACT_SYSTEM, f"Ekstre metni:\n{chunk}", EXTRACT_SCHEMA)
+            data = await chat_json(http, EXTRACT_SYSTEM, f"Ekstre metni:\n{chunk}", EXTRACT_SCHEMA, "ekstre okuma")
         except LLMError as e:
             log.warning("Model ile ekstre okuma hatası: %s", e.message)
             raise
@@ -267,7 +267,7 @@ async def categorize_batch(http) -> bool:
         return False
     lines = "\n".join(f"{i}: {r['description'][:80]}" for i, r in enumerate(rows))
     user = f"Kategoriler: {', '.join(CATEGORIES)}\n\nİşyerleri:\n{lines}"
-    data = await chat_json(http, CATEGORY_SYSTEM, user, CATEGORY_SCHEMA)
+    data = await chat_json(http, CATEGORY_SYSTEM, user, CATEGORY_SCHEMA, "kategori bulma")
     answered = {}
     for item in data.get("items", []):
         idx, category = item.get("index"), item.get("category")
