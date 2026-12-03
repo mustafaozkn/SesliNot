@@ -44,7 +44,7 @@ struct TransactionsView: View {
             }
         }
         .overlay { if isLoading && transactions.isEmpty { ProgressView() } }
-        .navigationTitle(filter.category ?? "İşlemler")
+        .navigationTitle(filter.title ?? filter.category ?? "İşlemler")
         .navigationBarTitleDisplayMode(.inline)
         .searchable(text: $search, prompt: "Yer ya da açıklama ara")
         .task(id: search) {
@@ -64,8 +64,7 @@ struct TransactionsView: View {
         isLoading = true
         defer { isLoading = false }
         do {
-            transactions = try await ExpenseSync.api().financeTransactions(
-                month: filter.month, category: filter.category, search: search)
+            transactions = try await ExpenseSync.api().financeTransactions(filter: filter, search: search)
             error = nil
         } catch {
             self.error = errorText(error)

@@ -690,6 +690,19 @@ Yeni dosyalar: `Models/PendingExpense.swift`, `Services/FinanceAPI.swift`, `Expe
 4. Aynı ekstreyi ikinci kez yüklersen işlemler iki kez sayılmaz.
 5. Okunamayan bir ekstrede kırmızı hata görünür. Sola kaydırıp **Yeniden oku** diyebilir ya da bankadan başka biçimde (ör. PDF yerine Excel) indirip deneyebilirsin. Şifreli PDF okunamaz.
 
+**Ekstre ve dönem içi ayrı tutulur:**
+- Kartının **dönem içi işlemlerini** istediğin sıklıkla paylaş (ör. haftada bir). Bunlar "Dönem içi" (mor) olarak kaydedilir ve Harcamalar'da hemen görünür.
+- Ay sonunda **ekstre** kesilince onu da paylaş. "Ekstre" (yeşil) olarak kaydedilir; o döneme ait dönem içi kayıtların yerini alır. Aynı harcama iki kez sayılmaz.
+- Dönem içinde görünüp ekstrede olmayan harcama (iptal edilmiş) kendiliğinden düşer. Kesim tarihine birkaç gün kala yapılan ve ekstrede olmayan harcamalar bir sonraki ekstreye kalmış olabileceği için silinmez.
+- Hangisinin ekstre olduğu belgedeki "hesap kesim tarihi", "son ödeme tarihi" ve "dönem borcu" yazılarından anlaşılır. Yanlış anlaşılırsa Ekstreler ekranında satırı **sağa kaydır** > **Ekstre say** / **Dönem içi say**.
+- Bir ekstreyi silersen yerini aldığı dönem içi kayıtlar geri gelir.
+- Ekstreler ekranında belgeler ay ay listelenir. Aynı bankanın birden fazla kartı varsa kartın son 4 hanesiyle ayrılır.
+
+**Ekstre dönemi görünümü:** Harcamalar ekranının üstündeki **Takvim ayı / Ekstre dönemi** seçicisinden **Ekstre dönemi**'ni seç:
+- **Açık dönem:** Son ekstreden bu yana o karta yapılan harcamalar (dönem içi listelerinden).
+- **Kesilmiş ekstreler:** Her ekstrenin tarih aralığı, dönem borcu, asgari ödeme ve son ödeme tarihi. Dokununca o ekstrenin işlemleri açılır.
+- Son ödeme tarihinden **2 gün önce** ve **son gün** sabah 10'da bildirim gelir (bildirim izni verdiysen).
+
 **Kategori düzeltme:** Bir kategoriye ya da **⋯ > Tüm işlemler**'e gir, yanlış sınıflanmış işleme dokun ve doğru kategoriyi seç. Aynı yerdeki tüm işlemler o kategoriye geçer, sonraki ekstrelerde de öyle sınıflanır.
 
 **Elle harcama:** **Harcama ekle** > üstteki kutuya "dün benzine 1.250 TL" yaz (ya da klavyedeki mikrofonla söyle). Tutar, açıklama ve tarih dolar. Kategori "Otomatik" kalırsa bilgisayar belirler.

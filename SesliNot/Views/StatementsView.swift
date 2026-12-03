@@ -19,6 +19,12 @@ struct StatementsView: View {
         return types
     }()
 
+    private var groups: [(month: String, items: [FinanceStatement])] {
+        Dictionary(grouping: statements, by: \.groupMonth)
+            .map { ($0.key, $0.value) }
+            .sorted { $0.month > $1.month }
+    }
+
     private var isProcessing: Bool {
         statements.contains { $0.status == "queued" || $0.status == "processing" }
     }
@@ -43,20 +49,33 @@ struct StatementsView: View {
                         Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
                     }
                 } footer: {
-                    Text("En kolayı: banka uygulamasında ekstreyi ya da dönem içi işlemleri PDF/Excel olarak paylaş ve listeden **Sesli Not**'u seç. Ya da dosyayı “Dosyalar”a kaydedip buradan seç. Banka adı otomatik bulunur. Aynı işlemler iki kez sayılmaz.")
+                    Text("En kolayı: banka uygulamasında ekstreyi ya da dönem içi işlemleri PDF/Excel olarak paylaş ve listeden **Sesli Not**'u seç. Ya da dosyayı “Dosyalar”a kaydedip buradan seç. Banka, kart ve belgenin ekstre mi dönem içi mi olduğu otomatik bulunur (yanlışsa satırı sağa kaydır). Ekstre gelince o dönemin dönem içi kayıtlarının yerini alır; aynı işlem iki kez sayılmaz.")
                 }
 
                 if !statements.isEmpty {
-                    Section("Yüklenen ekstreler") {
-                        ForEach(statements) { st in
-                            StatementRow(statement: st)
-                                .swipeActions {
-                                    Button("Sil", role: .destructive) { Task { await delete(st) } }
-                                    if st.status == "failed" || st.status == "done" {
-                                        Button("Yeniden oku") { Task { await reprocess(st) } }
-                                            .tint(.blue)
+                    ForEach(groups, id: \.month) { group in
+                        Section(FinanceDates.monthTitle(group.month)) {
+                            ForEach(group.items) { st in
+                                StatementRow(statement: st)
+                                    .swipeActions {
+                                        Button("Sil", role: .destructive) { Task { await delete(st) } }
+                                        if st.status == "failed" || st.status == "done" {
+                                            Button("Yeniden oku") { Task { await reprocess(st) } }
+                                                .tint(.blue)
+                                        }
                                     }
-                                }
+                                    .swipeActions(edge: .leading) {
+                                        if st.isCard && st.status == "done" {
+                                            if st.docType == "statement" {
+                                                Button("Dönem içi say") { Task { await setType(st, "interim") } }
+                                                    .tint(.purple)
+                                            } else {
+                                                Button("Ekstre say") { Task { await setType(st, "statement") } }
+                                                    .tint(.green)
+                                            }
+                                        }
+                                    }
+                            }
                         }
                     }
                 } else if loaded {
@@ -130,6 +149,15 @@ struct StatementsView: View {
         await load()
     }
 
+    private func setType(_ st: FinanceStatement, _ docType: String) async {
+        do {
+            try await ExpenseSync.api().setStatementType(id: st.id, docType: docType)
+            await load()
+        } catch {
+            self.error = errorText(error)
+        }
+    }
+
     private func delete(_ st: FinanceStatement) async {
         do {
             try await ExpenseSync.api().deleteStatement(id: st.id)
@@ -157,7 +185,14 @@ struct StatementRow: View {
         VStack(alignment: .leading, spacing: 4) {
             HStack {
                 Image(systemName: icon).foregroundStyle(color)
-                Text(st.bank ?? st.filename).font(.headline).lineLimit(1)
+                Text(st.cardTitle).font(.headline).lineLimit(1)
+                if st.status == "done" {
+                    Text(st.typeTitle)
+                        .font(.caption2.weight(.semibold))
+                        .padding(.horizontal, 6).padding(.vertical, 2)
+                        .background(badgeColor.opacity(0.15), in: Capsule())
+                        .foregroundStyle(badgeColor)
+                }
                 Spacer()
                 if st.status == "queued" || st.status == "processing" { ProgressView() }
             }
@@ -165,8 +200,25 @@ struct StatementRow: View {
                 Text(st.filename).font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
             Text(detail).font(.subheadline).foregroundStyle(st.status == "failed" ? Color.red : Color.secondary)
+            if st.docType == "statement", let due = st.dueDate {
+                Text("Son ödeme \(FinanceDates.shortDay(due))" + (st.statementTotal.map { " · dönem borcu \(Money.format($0, decimals: 2))" } ?? ""))
+                    .font(.caption).foregroundStyle(.orange)
+            }
+            if let n = st.supersededCount, n > 0 {
+                Label(n >= st.transactionCount ? "Tamamı ekstreye devredildi" : "\(n) işlem ekstreye devredildi",
+                      systemImage: "arrow.triangle.merge")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
         }
         .padding(.vertical, 2)
+    }
+
+    private var badgeColor: Color {
+        switch statement.docType {
+        case "statement": .green
+        case "interim": .purple
+        default: .gray
+        }
     }
 
     private var icon: String {
@@ -193,8 +245,7 @@ struct StatementRow: View {
         case "failed": return st.error ?? "Okunamadı"
         default:
             var parts: [String] = []
-            if let kind = st.kind { parts.append(kind == "card" ? "Kredi kartı" : "Hesap hareketi") }
-            if let a = st.periodStart, let b = st.periodEnd {
+            if let a = st.periodStart, let b = st.cutoffDate ?? st.periodEnd {
                 parts.append("\(FinanceDates.shortDay(a)) – \(FinanceDates.shortDay(b))")
             }
             parts.append("\(st.transactionCount) işlem")

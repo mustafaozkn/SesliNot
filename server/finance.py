@@ -4,6 +4,8 @@ Uç noktalar (hepsi "notes" izinli anahtar ister)
   POST   /finance/statements               -> ekstre yükle (PDF, xlsx, xls, csv); arka planda okunur
   GET    /finance/statements               -> yüklenen ekstreler ve durumları
   POST   /finance/statements/{id}/reprocess
+  PATCH  /finance/statements/{id}          -> {"docType": "statement" | "interim"} (ekstre / dönem içi düzeltme)
+  GET    /finance/cycles                   -> kredi kartı ekstre dönemleri + açık (henüz kesilmemiş) dönemler
   DELETE /finance/statements/{id}          -> ekstreyi ve işlemlerini sil
   GET    /finance/summary?month=YYYY-MM    -> aylık analiz (kategoriler, değişim, bütçe, öneriler, uyarılar)
   GET    /finance/transactions?month=&category=&q=
@@ -178,6 +180,11 @@ async def process_statement(http, row) -> None:
     try:
         data = Path(row["file_path"]).read_bytes()
         result = await asyncio.to_thread(parse_statement, row["filename"], data)
+        # Yeniden okuma: önceki sonuçları temizle (devre dışı bıraktığı dönem içi kayıtlar geri gelir).
+        fdb.clear_statement_txns(statement_id)
+        doc_type = row["doc_type"] if row["doc_type_source"] == "user" and row["doc_type"] else result.doc_type
+        if doc_type in ("statement", "interim"):
+            result.kind = "card"
         txns = result.txns
         if len(txns) < 3 and len(result.text) > 200:
             log.info("Ekstre %s kalıpla okunamadı (%d işlem), model ile okunuyor", statement_id[:8], len(txns))
@@ -193,6 +200,23 @@ async def process_statement(http, row) -> None:
             raise StatementError(
                 "Ekstrede işlem bulunamadı. Bankanın uygulamasından Excel/CSV ya da e-ekstre PDF'ini indirip yeniden dene."
             )
+
+        dates = sorted(t.date for t in txns)
+        meta = dict(
+            bank=result.bank, kind=result.kind, doc_type=doc_type, card_last4=result.card_last4,
+            cutoff_date=result.cutoff_date.isoformat() if result.cutoff_date else None,
+            due_date=result.due_date.isoformat() if result.due_date else None,
+            statement_total=float(result.statement_total) if result.statement_total is not None else None,
+            min_payment=float(result.min_payment) if result.min_payment is not None else None,
+            period_start=dates[0].isoformat(), period_end=dates[-1].isoformat(),
+        )
+        fdb.set_statement(statement_id, **meta)
+        superseded = 0
+        if doc_type == "statement" and result.bank:
+            # Kesin ekstre geldi: bu döneme ait dönem içi kayıtların yerini alır.
+            final = {"id": statement_id, **meta}
+            amounts = [(t.date.isoformat(), abs(float(t.amount))) for t in txns]
+            superseded = fdb.supersede(final, amounts)
 
         new = 0
         for t, fp in with_fingerprints(txns):
@@ -215,12 +239,15 @@ async def process_statement(http, row) -> None:
                 fingerprint=fp,
             )
             new += int(added)
-        dates = sorted(t.date for t in txns)
-        fdb.set_statement(
-            statement_id, status="done", bank=result.bank, kind=result.kind, txn_count=len(txns), new_count=new,
-            period_start=dates[0].isoformat(), period_end=dates[-1].isoformat(), processed_at=now_iso(),
-        )
-        log.info("Ekstre %s okundu: %d işlem (%d yeni), banka=%s", statement_id[:8], len(txns), new, result.bank)
+        fdb.set_statement(statement_id, status="done", txn_count=len(txns), new_count=new, processed_at=now_iso())
+        if doc_type == "interim" and result.bank:
+            # Daha önce yüklenmiş kesin ekstrelerin dönemine düşen kayıtlar hemen devre dışı kalır.
+            for final in fdb.same_card_statements(result.bank, result.card_last4, "statement", statement_id):
+                amounts = [(r["date"], r["amount"]) for r in fdb.q(
+                    "SELECT date, amount FROM transactions WHERE statement_id = ?", (final["id"],))]
+                superseded += fdb.supersede(final, amounts)
+        log.info("Ekstre %s okundu: %d işlem (%d yeni, %d dönem içi kayıt ekstreye devredildi), banka=%s, tür=%s",
+                 statement_id[:8], len(txns), new, superseded, result.bank, doc_type)
     except StatementError as e:
         fdb.set_statement(statement_id, status="failed", error=str(e), processed_at=now_iso())
     except LLMError as e:
@@ -284,7 +311,7 @@ async def worker(app) -> None:
 
 def _expense_rows(month_from: str, month_to: str) -> list:
     return fdb.q(
-        """SELECT * FROM transactions WHERE kind IN ('expense', 'refund')
+        """SELECT * FROM active_txns WHERE kind IN ('expense', 'refund')
            AND substr(date, 1, 7) BETWEEN ? AND ?""",
         (month_from, month_to),
     )
@@ -295,13 +322,13 @@ def _net(rows) -> float:
 
 
 def recurring_payments() -> list[dict]:
-    latest = fdb.one("SELECT MAX(date) AS d FROM transactions")
+    latest = fdb.one("SELECT MAX(date) AS d FROM active_txns")
     if not latest or not latest["d"]:
         return []
     end = latest["d"]
     start_month = add_months(month_of(end), -5)
     rows = fdb.q(
-        """SELECT * FROM transactions WHERE kind = 'expense' AND inst_no IS NULL
+        """SELECT * FROM active_txns WHERE kind = 'expense' AND inst_no IS NULL
            AND substr(date, 1, 7) >= ? ORDER BY date""",
         (start_month,),
     )
@@ -341,7 +368,7 @@ def recurring_payments() -> list[dict]:
 
 
 def installment_plans() -> dict:
-    rows = fdb.q("SELECT * FROM transactions WHERE kind = 'expense' AND inst_total IS NOT NULL")
+    rows = fdb.q("SELECT * FROM active_txns WHERE kind = 'expense' AND inst_total IS NOT NULL")
     groups: dict[tuple, dict] = {}
     for r in rows:
         key = (r["merchant_key"], round(r["amount"], 2), r["inst_total"])
@@ -404,7 +431,7 @@ def _warnings(month_rows: list, month: str) -> list[str]:
 
 def build_summary(month: str | None) -> dict:
     months = [r["m"] for r in fdb.q(
-        "SELECT DISTINCT substr(date, 1, 7) AS m FROM transactions ORDER BY m DESC")]
+        "SELECT DISTINCT substr(date, 1, 7) AS m FROM active_txns ORDER BY m DESC")]
     if not month:
         month = months[0] if months else date.today().strftime("%Y-%m")
     prev = add_months(month, -1)
@@ -412,10 +439,10 @@ def build_summary(month: str | None) -> dict:
     rows = _expense_rows(month, month)
     prev_rows = _expense_rows(prev, prev)
     income = fdb.one(
-        "SELECT COALESCE(SUM(amount), 0) AS s FROM transactions WHERE kind = 'income' AND substr(date, 1, 7) = ?",
+        "SELECT COALESCE(SUM(amount), 0) AS s FROM active_txns WHERE kind = 'income' AND substr(date, 1, 7) = ?",
         (month,),
     )["s"]
-    coverage = fdb.one("SELECT MIN(date) AS a, MAX(date) AS b FROM transactions WHERE substr(date, 1, 7) = ?", (month,))
+    coverage = fdb.one("SELECT MIN(date) AS a, MAX(date) AS b FROM active_txns WHERE substr(date, 1, 7) = ?", (month,))
 
     def by_category(rs) -> dict[str, tuple[float, int]]:
         acc: dict[str, list] = defaultdict(lambda: [0.0, 0])
@@ -428,7 +455,7 @@ def build_summary(month: str | None) -> dict:
     cur, old = by_category(rows), by_category(prev_rows)
 
     def covered_days(m: str) -> int:
-        row = fdb.one("SELECT MIN(date) AS a, MAX(date) AS b FROM transactions WHERE substr(date, 1, 7) = ?", (m,))
+        row = fdb.one("SELECT MIN(date) AS a, MAX(date) AS b FROM active_txns WHERE substr(date, 1, 7) = ?", (m,))
         if not row or not row["a"]:
             return 0
         return (date.fromisoformat(row["b"]) - date.fromisoformat(row["a"])).days + 1
@@ -503,7 +530,7 @@ def build_summary(month: str | None) -> dict:
     statuses = fdb.one(
         "SELECT SUM(status IN ('queued', 'processing')) AS pending FROM statements")
     uncategorized = fdb.one(
-        "SELECT COUNT(*) AS n FROM transactions WHERE category IS NULL AND kind IN ('expense', 'refund')")
+        "SELECT COUNT(*) AS n FROM active_txns WHERE category IS NULL AND kind IN ('expense', 'refund')")
     return {
         "month": month,
         "months": months,
@@ -572,6 +599,104 @@ async def reprocess_statement(statement_id: uuid.UUID):
     return fdb.statement(str(statement_id))
 
 
+class StatementUpdate(BaseModel):
+    docType: str = Field(pattern=r"^(statement|interim)$")
+
+
+@router.patch("/statements/{statement_id}")
+async def update_statement(statement_id: uuid.UUID, body: StatementUpdate):
+    sid = str(statement_id)
+    if not fdb.statement(sid):
+        raise HTTPException(404, "Ekstre bulunamadı")
+    fdb.set_statement(sid, doc_type=body.docType, doc_type_source="user", kind="card", status="queued", error=None)
+    wake.set()
+    return fdb.statement(sid)
+
+
+def _card_label(bank: str | None, last4: str | None) -> str:
+    return f"{bank or 'Kart'} •{last4}" if last4 else (bank or "Kart")
+
+
+def _spend(rows) -> tuple[float, int, list[dict]]:
+    total, count, cats = 0.0, 0, defaultdict(float)
+    for r in rows:
+        if r["kind"] not in ("expense", "refund"):
+            continue
+        v = r["amount"] if r["kind"] == "expense" else -r["amount"]
+        total += v
+        count += 1
+        cats[r["category"] or UNCATEGORIZED] += v
+    top = [{"category": c, "amount": round(a, 2)} for c, a in sorted(cats.items(), key=lambda x: -x[1]) if a > 0][:4]
+    return round(total, 2), count, top
+
+
+def build_cycles() -> dict:
+    finals = fdb.q(
+        """SELECT * FROM statements WHERE doc_type = 'statement' AND status = 'done'
+           ORDER BY COALESCE(cutoff_date, period_end) DESC""")
+    cycles: list[dict] = []
+    last_cut: dict[tuple, str] = {}
+    for st in finals:
+        rows = fdb.q("SELECT * FROM active_txns WHERE statement_id = ?", (st["id"],))
+        spent, count, top = _spend(rows)
+        end = st["cutoff_date"] or st["period_end"]
+        key = (st["bank"], st["card_last4"])
+        last_cut.setdefault(key, end)
+        cycles.append({
+            "statementId": st["id"],
+            "card": _card_label(st["bank"], st["card_last4"]),
+            "bank": st["bank"],
+            "cardLast4": st["card_last4"],
+            "periodStart": st["period_start"],
+            "periodEnd": end,
+            "dueDate": st["due_date"],
+            "statementTotal": st["statement_total"],
+            "minPayment": st["min_payment"],
+            "spent": spent,
+            "count": count,
+            "topCategories": top,
+        })
+
+    # Açık dönem: son kesin ekstreden sonra dönem içi listelerden gelen harcamalar.
+    interims = fdb.q("SELECT * FROM statements WHERE doc_type = 'interim' AND status = 'done' AND bank IS NOT NULL")
+    cards: dict[tuple, list] = defaultdict(list)
+    for st in interims:
+        cards[(st["bank"], st["card_last4"])].append(st["id"])
+    open_cycles = []
+    for (bank, last4), ids in cards.items():
+        since = None
+        for (fb, fl), cut in last_cut.items():
+            if fb == bank and (fl is None or last4 is None or fl == last4):
+                since = max(since or cut, cut)
+        marks = ",".join("?" for _ in ids)
+        sql = f"SELECT * FROM active_txns WHERE statement_id IN ({marks})"
+        params: list = list(ids)
+        if since:
+            sql += " AND date > ?"
+            params.append(since)
+        rows = fdb.q(sql, params)
+        spent, count, top = _spend(rows)
+        if not count:
+            continue
+        open_cycles.append({
+            "card": _card_label(bank, last4),
+            "bank": bank,
+            "cardLast4": last4,
+            "since": (date.fromisoformat(since) + timedelta(days=1)).isoformat() if since else min(r["date"] for r in rows),
+            "lastDate": max(r["date"] for r in rows),
+            "spent": spent,
+            "count": count,
+            "topCategories": top,
+        })
+    open_cycles.sort(key=lambda c: -c["spent"])
+    return {"cycles": cycles, "open": open_cycles}
+
+
+@router.get("/cycles")
+async def cycles():
+    return build_cycles()
+
+
 @router.delete("/statements/{statement_id}")
 async def delete_statement(statement_id: uuid.UUID):
     row = fdb.one("SELECT * FROM statements WHERE id = ?", (str(statement_id),))
@@ -593,9 +718,30 @@ async def transactions(
     category: str | None = None,
     kind: str | None = None,
     q: str | None = Query(None, max_length=100),
+    statement: uuid.UUID | None = None,
+    bank: str | None = Query(None, max_length=60),
+    card: str | None = Query(None, pattern=r"^\d{4}$"),
+    date_from: str | None = Query(None, alias="from", pattern=r"^\d{4}-\d{2}-\d{2}$"),
+    date_to: str | None = Query(None, alias="to", pattern=r"^\d{4}-\d{2}-\d{2}$"),
     limit: int = Query(500, ge=1, le=2000),
 ):
-    sql, params = "SELECT * FROM transactions WHERE 1 = 1", []
+    sql, params = "SELECT * FROM active_txns WHERE 1 = 1", []
+    if statement:
+        sql += " AND statement_id = ?"
+        params.append(str(statement))
+    if bank:
+        sql += " AND statement_id IN (SELECT id FROM statements WHERE bank = ?"
+        params.append(bank)
+        if card:
+            sql += " AND (card_last4 IS NULL OR card_last4 = ?)"
+            params.append(card)
+        sql += ")"
+    if date_from:
+        sql += " AND date >= ?"
+        params.append(date_from)
+    if date_to:
+        sql += " AND date <= ?"
+        params.append(date_to)
     if month:
         sql += " AND substr(date, 1, 7) = ?"
         params.append(month)

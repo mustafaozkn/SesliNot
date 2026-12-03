@@ -9,6 +9,7 @@ struct FinanceView: View {
     @State private var showStatements = false
     @State private var showBudgets = false
     @State private var path: [TransactionFilter] = []
+    @AppStorage("financeMode") private var mode = 0   // 0 = takvim ayı, 1 = ekstre dönemi
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -21,7 +22,19 @@ struct FinanceView: View {
                 }
                 PendingExpensesSection()
 
-                if let s = store.summary {
+                Section {
+                    Picker("Görünüm", selection: $mode) {
+                        Text("Takvim ayı").tag(0)
+                        Text("Ekstre dönemi").tag(1)
+                    }
+                    .pickerStyle(.segmented)
+                    .listRowBackground(Color.clear)
+                    .listRowInsets(EdgeInsets())
+                }
+
+                if mode == 1 {
+                    CyclesSections(cycles: store.cycles)
+                } else if let s = store.summary {
                     headerSection(s)
                     if s.total == 0 && s.transactionCount == 0 {
                         emptySection
@@ -47,7 +60,7 @@ struct FinanceView: View {
             .refreshable { await store.load() }
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
-                    monthMenu
+                    if mode == 0 { monthMenu }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
@@ -303,6 +316,100 @@ struct FinanceView: View {
     }
 }
 
+/// "Ekstre dönemi" görünümü: açık dönemler ve kesilmiş ekstreler, kart kart.
+struct CyclesSections: View {
+    let cycles: CyclesResponse?
+
+    var body: some View {
+        if let cycles, !(cycles.cycles.isEmpty && cycles.open.isEmpty) {
+            if !cycles.open.isEmpty {
+                Section {
+                    ForEach(cycles.open) { o in
+                        NavigationLink(value: TransactionFilter(bank: o.bank, cardLast4: o.cardLast4, from: o.since,
+                                                                title: "\(o.card) · açık dönem")) {
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack {
+                                    Image(systemName: "creditcard").foregroundStyle(.tint)
+                                    Text(o.card).font(.headline)
+                                    Spacer()
+                                    Text(Money.format(o.spent)).font(.headline).monospacedDigit()
+                                }
+                                Text("\(FinanceDates.shortDay(o.since))'dan beri · \(o.count) işlem · son: \(FinanceDates.shortDay(o.lastDate))")
+                                    .font(.caption).foregroundStyle(.secondary)
+                                categoryLine(o.topCategories)
+                            }
+                            .padding(.vertical, 2)
+                        }
+                    }
+                } header: {
+                    Text("Açık dönem (ekstresi kesilmedi)")
+                } footer: {
+                    Text("Dönem içi listelerinden geliyor. Ekstre kesilip yüklenince bu harcamaların yerini ekstre alır.")
+                }
+            }
+            if !cycles.cycles.isEmpty {
+                Section("Kesilmiş ekstreler") {
+                    ForEach(cycles.cycles) { c in
+                        NavigationLink(value: TransactionFilter(statementID: c.statementId,
+                                                                title: "\(c.card) · \(FinanceDates.shortDay(c.periodEnd ?? ""))")) {
+                            CycleRow(cycle: c)
+                        }
+                    }
+                }
+            }
+        } else {
+            Section {
+                VStack(spacing: 8) {
+                    Image(systemName: "creditcard").font(.system(size: 36)).foregroundStyle(.secondary)
+                    Text("Henüz kredi kartı ekstresi yok").font(.headline)
+                    Text("Kartının ekstresini ya da dönem içi işlemlerini paylaşınca burada dönem dönem görünür: ne harcadın, ne kadar borcun var, son ödeme ne zaman.")
+                        .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 10)
+            }
+        }
+    }
+}
+
+@ViewBuilder
+func categoryLine(_ cats: [CycleCategory]) -> some View {
+    if !cats.isEmpty {
+        Text(cats.prefix(3).map { "\($0.category) \(Money.format($0.amount))" }.joined(separator: " · "))
+            .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+    }
+}
+
+struct CycleRow: View {
+    let cycle: BillingCycle
+
+    var body: some View {
+        let c = cycle
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text(c.card).font(.headline).lineLimit(1)
+                Spacer()
+                Text(Money.format(c.statementTotal ?? c.spent)).font(.headline).monospacedDigit()
+            }
+            if let a = c.periodStart, let b = c.periodEnd {
+                Text("\(FinanceDates.shortDay(a)) – \(FinanceDates.shortDay(b)) · \(c.count) işlem")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            if let due = c.dueDate {
+                let overdue = (FinanceDates.date(due) ?? .distantFuture) < Calendar.current.startOfDay(for: Date())
+                HStack(spacing: 8) {
+                    Label("Son ödeme \(FinanceDates.shortDay(due))", systemImage: "calendar")
+                    if let m = c.minPayment { Text("Asgari \(Money.format(m))") }
+                }
+                .font(.caption)
+                .foregroundStyle(overdue ? Color.secondary : Color.orange)
+            }
+            categoryLine(c.topCategories)
+        }
+        .padding(.vertical, 2)
+    }
+}
+
 private struct Slice: Identifiable {
     let name: String
     let amount: Double
@@ -312,6 +419,12 @@ private struct Slice: Identifiable {
 struct TransactionFilter: Hashable {
     var month: String?
     var category: String?
+    var statementID: String?
+    var bank: String?
+    var cardLast4: String?
+    var from: String?
+    var to: String?
+    var title: String?
 }
 
 struct CategoryRow: View {

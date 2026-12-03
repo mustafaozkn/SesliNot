@@ -41,6 +41,13 @@ class ParseResult:
     txns: list[RawTxn] = field(default_factory=list)
     text: str = ""  # ham metin (model ile okuma ve banka tespiti için)
     error: str | None = None
+    # Kredi kartı belgeleri: "statement" (kesin ekstre) | "interim" (dönem içi işlemler) | "account" | None
+    doc_type: str | None = None
+    card_last4: str | None = None
+    cutoff_date: date | None = None   # hesap kesim tarihi
+    due_date: date | None = None      # son ödeme tarihi
+    statement_total: Decimal | None = None  # dönem borcu
+    min_payment: Decimal | None = None      # asgari ödeme
 
 
 class StatementError(Exception):
@@ -475,7 +482,75 @@ def parse_pdf_lines(text: str) -> tuple[list[RawTxn], bool]:
 # ---------------------------------------------------------------- Giriş noktası
 
 
+# ---------------------------------------------------------------- Ekstre bilgileri
+
+_MASKED_CARD = re.compile(
+    r"(?<!\d)(?:\d{4}|[*x•]{4})[ -]?(?:\d{2}[*x•]{2}|[*x•]{4})[ -]?[*x•]{4}[ -]?(\d{4})(?!\d)"
+)
+_LAST4_PHRASES = (
+    re.compile(r"(\d{4})\s*(?:ile|ıle)\s*biten"),
+    re.compile(r"son\s*4\s*hane(?:si)?\s*[:\-]?\s*(\d{4})"),
+    re.compile(r"[*x•]{2,}\s?(\d{4})(?!\d)"),
+)
+_DATE_TOKEN = re.compile(r"(\d{1,2}[./-]\d{1,2}[./-]\d{2,4}|\d{1,2}\s+[a-z]{3,8}\s+\d{4})")
+_MONEY_TOKEN = re.compile(r"-?(?:\d{1,3}(?:\.\d{3})+|\d+),\d{2}")
+
+
+def _card_last4(folded: str) -> str | None:
+    counts: dict[str, int] = {}
+    for m in _MASKED_CARD.finditer(folded):
+        counts[m[1]] = counts.get(m[1], 0) + 2
+    if not counts:
+        for rx in _LAST4_PHRASES:
+            for m in rx.finditer(folded):
+                counts[m[1]] = counts.get(m[1], 0) + 1
+            if counts:
+                break
+    return max(counts, key=counts.get) if counts else None
+
+
+def _after(folded: str, labels: tuple[str, ...], token: re.Pattern, window: int = 60) -> str | None:
+    for label in labels:
+        for m in re.finditer(label, folded):
+            if v := token.search(folded[m.end():m.end() + window]):
+                return v[1] if token.groups else v[0]
+    return None
+
+
+def statement_meta(text: str, kind: str | None) -> dict:
+    """Kredi kartı belgesinin ekstre mi, dönem içi işlem listesi mi olduğunu ve özet bilgilerini bulur."""
+    folded = ascii_fold(text[:60000])
+    meta: dict = {"card_last4": _card_last4(folded)}
+    meta["cutoff_date"] = parse_date(_after(folded, ("hesap kesim tarihi", "kesim tarihi", "ekstre tarihi"), _DATE_TOKEN))
+    meta["due_date"] = parse_date(_after(folded, ("son odeme tarihi",), _DATE_TOKEN))
+    total = _after(folded, ("donem borcu", "toplam borc", "ekstre borcu"), _MONEY_TOKEN)
+    minimum = _after(folded, ("asgari odeme tutari", "asgari odeme"), _MONEY_TOKEN)
+    meta["statement_total"] = abs(parse_amount(total)) if total and parse_amount(total) is not None else None
+    meta["min_payment"] = abs(parse_amount(minimum)) if minimum and parse_amount(minimum) is not None else None
+    if kind == "account":
+        meta["doc_type"] = "account"
+    elif kind == "card":
+        is_final = meta["cutoff_date"] is not None or (meta["due_date"] is not None and meta["statement_total"] is not None)
+        # Kesim tarihi henüz gelmediyse dönem kapanmamıştır: bu bir dönem içi listesidir.
+        if meta["cutoff_date"] and meta["cutoff_date"] > date.today():
+            is_final = False
+        meta["doc_type"] = "statement" if is_final else "interim"
+    else:
+        meta["doc_type"] = None
+    return meta
+
+
+def _with_meta(result: ParseResult) -> ParseResult:
+    for k, v in statement_meta(result.text, result.kind).items():
+        setattr(result, k, v)
+    return result
+
+
 def parse_statement(filename: str, data: bytes) -> ParseResult:
+    return _with_meta(_parse_statement(filename, data))
+
+
+def _parse_statement(filename: str, data: bytes) -> ParseResult:
     if not data:
         raise StatementError("Dosya boş.")
     is_pdf = data[:5] == b"%PDF-" or filename.lower().endswith(".pdf")

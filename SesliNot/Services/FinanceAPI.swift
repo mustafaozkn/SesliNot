@@ -76,6 +76,75 @@ struct FinanceStatement: Decodable, Identifiable, Sendable {
     let periodStart: String?
     let periodEnd: String?
     let uploadedAt: String
+    // Kredi kartı belgeleri
+    let docType: String?          // statement (ekstre) | interim (dönem içi) | account | nil
+    let cardLast4: String?
+    let cutoffDate: String?
+    let dueDate: String?
+    let statementTotal: Double?
+    let minPayment: Double?
+    let supersededCount: Int?
+
+    var isCard: Bool { docType == "statement" || docType == "interim" || kind == "card" }
+
+    var typeTitle: String {
+        switch docType {
+        case "statement": "Ekstre"
+        case "interim": "Dönem içi"
+        case "account": "Hesap hareketi"
+        default: kind == "card" ? "Kredi kartı" : "Belge"
+        }
+    }
+
+    var cardTitle: String {
+        let name = bank ?? filename
+        return cardLast4.map { "\(name) •\($0)" } ?? name
+    }
+
+    /// Listede hangi ayın altında görüneceği.
+    var groupMonth: String {
+        String((cutoffDate ?? periodEnd ?? uploadedAt).prefix(7))
+    }
+}
+
+struct CycleCategory: Decodable, Sendable {
+    let category: String
+    let amount: Double
+}
+
+/// Kesilmiş bir kredi kartı ekstresi dönemi.
+struct BillingCycle: Decodable, Identifiable, Sendable {
+    let statementId: String
+    let card: String
+    let bank: String?
+    let cardLast4: String?
+    let periodStart: String?
+    let periodEnd: String?
+    let dueDate: String?
+    let statementTotal: Double?
+    let minPayment: Double?
+    let spent: Double
+    let count: Int
+    let topCategories: [CycleCategory]
+    var id: String { statementId }
+}
+
+/// Son ekstreden bu yana dönem içi listelerden gelen harcamalar (henüz kesilmemiş dönem).
+struct OpenCycle: Decodable, Identifiable, Sendable {
+    let card: String
+    let bank: String?
+    let cardLast4: String?
+    let since: String
+    let lastDate: String
+    let spent: Double
+    let count: Int
+    let topCategories: [CycleCategory]
+    var id: String { card }
+}
+
+struct CyclesResponse: Decodable, Sendable {
+    let cycles: [BillingCycle]
+    let open: [OpenCycle]
 }
 
 struct RecurringItem: Decodable, Identifiable, Sendable {
@@ -141,10 +210,18 @@ extension ServerAPI {
         return try await decode(send("GET", "/finance/summary", query: query))
     }
 
-    func financeTransactions(month: String?, category: String?, search: String?) async throws -> [FinanceTransaction] {
+    func financeTransactions(filter: TransactionFilter, search: String?) async throws -> [FinanceTransaction] {
         var query: [URLQueryItem] = []
-        if let month { query.append(URLQueryItem(name: "month", value: month)) }
-        if let category { query.append(URLQueryItem(name: "category", value: category)) }
+        func add(_ name: String, _ value: String?) {
+            if let value { query.append(URLQueryItem(name: name, value: value)) }
+        }
+        add("month", filter.month)
+        add("category", filter.category)
+        add("statement", filter.statementID)
+        add("bank", filter.bank)
+        add("card", filter.cardLast4)
+        add("from", filter.from)
+        add("to", filter.to)
         if let search, !search.isEmpty { query.append(URLQueryItem(name: "q", value: search)) }
         let response: TransactionsResponse = try await decode(send("GET", "/finance/transactions", query: query))
         return response.transactions
@@ -190,6 +267,15 @@ extension ServerAPI {
         body.append(Data("\r\n--\(boundary)--\r\n".utf8))
         return try await decode(send("POST", "/finance/statements", rawBody: body,
                                      contentType: "multipart/form-data; boundary=\(boundary)"))
+    }
+
+    func setStatementType(id: String, docType: String) async throws {
+        struct Body: Encodable { let docType: String }
+        _ = try await send("PATCH", "/finance/statements/\(id)", body: Body(docType: docType))
+    }
+
+    func cycles() async throws -> CyclesResponse {
+        try await decode(send("GET", "/finance/cycles"))
     }
 
     func deleteStatement(id: String) async throws {
@@ -270,6 +356,10 @@ enum FinanceDates {
     static func shortDay(_ day: String) -> String {
         guard let d = parse(day, "yyyy-MM-dd") else { return day }
         return formatter("d MMM").string(from: d)
+    }
+
+    static func date(_ day: String) -> Date? {
+        parse(day, "yyyy-MM-dd")
     }
 
     static func dayString(_ date: Date) -> String {
