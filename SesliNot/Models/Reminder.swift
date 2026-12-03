@@ -28,6 +28,8 @@ final class Reminder {
     var fireDate: Date = Date()
     var isEnabled: Bool = true
     var createdAt: Date = Date()
+    /// Bir nota bağlıysa o notun id'si (not silinince hatırlatıcı da silinir).
+    var noteID: UUID?
 
     init(message: String, repeatRule: ReminderRepeat, fireDate: Date) {
         self.id = UUID()

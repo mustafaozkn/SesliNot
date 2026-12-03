@@ -54,6 +54,8 @@ struct NoteDetailView: View {
                     }
                 }
 
+                DeadlineSection(note: note)
+
                 if showsEdited, let edited = note.editedText {
                     Text(edited)
                     bulletSection("Özet", items: note.summary, icon: "list.bullet")

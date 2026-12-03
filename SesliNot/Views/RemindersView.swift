@@ -6,6 +6,13 @@ struct RemindersView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var context
     @Query(sort: \Reminder.createdAt, order: .reverse) private var reminders: [Reminder]
+    @Query(filter: #Predicate<Note> { $0.deadline != nil && $0.isDone == false && $0.pendingDelete == false })
+    private var deadlineNotes: [Note]
+
+    /// Bitmemiş işler, son tarihi en yakın olan üstte.
+    private var upcoming: [Note] {
+        deadlineNotes.sorted { ($0.deadline ?? .distantFuture) < ($1.deadline ?? .distantFuture) }
+    }
 
     @State private var editing: Reminder?
     @State private var showNew = false
@@ -23,7 +30,30 @@ struct RemindersView: View {
                     }
                 }
 
-                if reminders.isEmpty {
+                if !upcoming.isEmpty {
+                    Section("Son tarihler") {
+                        ForEach(upcoming) { note in
+                            NavigationLink {
+                                NoteDetailView(note: note)
+                            } label: {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(note.title)
+                                        .lineLimit(2)
+                                    HStack(spacing: 6) {
+                                        DeadlineBadge(note: note)
+                                        if let state = note.deadlineStateText {
+                                            Text(state)
+                                                .foregroundStyle(note.deadlineColor)
+                                        }
+                                    }
+                                    .font(.caption)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if reminders.isEmpty && upcoming.isEmpty {
                     ContentUnavailableView(
                         "Hatırlatıcı yok",
                         systemImage: "bell",
@@ -31,10 +61,14 @@ struct RemindersView: View {
                     )
                 }
 
-                ForEach(reminders) { reminder in
-                    ReminderRow(reminder: reminder) { editing = reminder }
+                if !reminders.isEmpty {
+                    Section("Hatırlatıcılar") {
+                        ForEach(reminders) { reminder in
+                            ReminderRow(reminder: reminder) { editing = reminder }
+                        }
+                        .onDelete(perform: delete)
+                    }
                 }
-                .onDelete(perform: delete)
             }
             .navigationTitle("Hatırlatıcılar")
             .navigationBarTitleDisplayMode(.inline)

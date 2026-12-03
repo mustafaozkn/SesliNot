@@ -609,3 +609,24 @@ Bu sürümde değişen ya da eklenen dosyalar:
 - [ ] 🔔 ile "2 dakika sonra test" yaz, kaydet, uygulamayı kapat: 2 dakika sonra bildirim geliyor mu?
 - [ ] "her gün akşam 10.30'da ilacımı iç" yazınca alanlar Her gün / 22:30 / "İlacımı iç" olarak doluyor mu?
 - [ ] Siri: "Sesli Not'ta hatırlatıcı kur" çalışıyor mu?
+
+## G4. Son tarih ve nota bağlı hatırlatıcılar
+Bir notu aç; başlığın altında **Son tarih ve hatırlatıcılar** kutusu var.
+
+**Son tarih ekle:**
+1. **Son tarih ekle**'ye dokun.
+2. Kutuya "cuma 17:00", "yarın akşam" ya da "5 aralık saat 12" gibi yaz, ya da tarihi aşağıdan seç. Saat söylemezsen 18:00 olur.
+3. **Ne zaman haber verilsin?** bölümünden seç: Son tarihte, 1 saat önce, 3 saat önce, 1 gün önce, 3 gün önce. Varsayılan: son tarihte ve 1 saat önce.
+4. **Kaydet**.
+
+- Bildirim "Son tarihe 1 saat kaldı" ya da "Son tarih geldi" başlığıyla ve notun başlığıyla gelir.
+- İş bitince **Bu iş bitti**'yi aç. Son tarih bildirimleri ve bu nota bağlı hatırlatıcılar durur. Kapatırsan geri açılır.
+- Notta "cuma 17:00'ye kadar bitecek", "yarın teslim" gibi bir ifade varsa uygulama **"Notta son tarih buldum… Ekleyeyim mi?"** diye önerir. Sen dokunmadan hiçbir şey kurulmaz.
+
+**Nota hatırlatıcı ekle:** Aynı kutudaki **Hatırlatıcı ekle**'ye dokun. Metin notun başlığıyla dolu gelir; zamanı seç ya da "yarın sabah 9'da" gibi yaz. İstediğin kadar ekleyebilirsin. Bir hatırlatıcıya dokunarak düzenleyebilir ya da silebilirsin.
+
+**Renkler:** Mavi: zaman var · Turuncu: 24 saatten az kaldı · Kırmızı: süresi geçti · Yeşil: bitti. Not listesinde her notun altında son tarih etiketi görünür.
+
+**Toplu görünüm:** Sol üstteki 🔔'ye dokun. En üstte **Son tarihler** bölümünde bitmemiş işler, en yakın son tarih en üstte olacak şekilde sıralanır. Birine dokununca not açılır.
+
+> Son tarihler ve hatırlatıcılar yalnızca telefonda saklanır. Not silinince ona bağlı hatırlatıcılar ve son tarih bildirimleri de silinir.

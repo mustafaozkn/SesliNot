@@ -37,6 +37,13 @@ final class Note {
     var pendingDelete: Bool = false
     var serverSeq: Int = 0
 
+    /// Bu işin son tarihi (yalnızca telefonda tutulur).
+    var deadline: Date?
+    /// Son tarihten kaç dakika önce bildirim gelsin (0 = tam son tarihte). Bkz. DeadlineAlert.
+    var deadlineAlertMinutes: [Int] = []
+    /// İş bitti olarak işaretlendi mi? (Son tarih bildirimleri durur.)
+    var isDone: Bool = false
+
     init(rawText: String, source: NoteSource, status: NoteStatus) {
         self.rawText = rawText
         self.sourceRaw = source.rawValue

@@ -8,6 +8,8 @@ struct ReminderEditView: View {
     @Environment(\.modelContext) private var context
 
     let reminder: Reminder?
+    /// Hatırlatıcı bir nota bağlıysa o not.
+    let note: Note?
 
     @State private var quickText = ""
     @State private var hint: String?
@@ -18,10 +20,11 @@ struct ReminderEditView: View {
     @State private var errorMessage: String?
     @State private var isSaving = false
 
-    init(reminder: Reminder?) {
+    init(reminder: Reminder?, note: Note? = nil) {
         self.reminder = reminder
+        self.note = note
         let base = reminder?.fireDate ?? Self.nextFullHour()
-        _message = State(initialValue: reminder?.message ?? "")
+        _message = State(initialValue: reminder?.message ?? note?.title ?? "")
         _repeatRule = State(initialValue: reminder?.repeatRule ?? .once)
         _date = State(initialValue: base)
         _weekday = State(initialValue: Calendar.current.component(.weekday, from: base))
@@ -32,7 +35,8 @@ struct ReminderEditView: View {
             Form {
                 if reminder == nil {
                     Section {
-                        TextField("ör. her gün akşam 10.30'da ilacımı iç", text: $quickText, axis: .vertical)
+                        TextField(note == nil ? "ör. her gün akşam 10.30'da ilacımı iç" : "ör. yarın sabah 9'da, cuma 14:00",
+                                  text: $quickText, axis: .vertical)
                             .lineLimit(1...4)
                             .onChange(of: quickText) { applyQuickText() }
                     } header: {
@@ -71,6 +75,17 @@ struct ReminderEditView: View {
                 }
                 .environment(\.locale, Locale(identifier: "tr_TR"))
 
+                if let reminder {
+                    Section {
+                        Button("Hatırlatıcıyı sil", role: .destructive) {
+                            ReminderScheduler.cancel(reminder.id)
+                            context.delete(reminder)
+                            try? context.save()
+                            dismiss()
+                        }
+                    }
+                }
+
                 if let errorMessage {
                     Section {
                         Text(errorMessage)
@@ -79,7 +94,7 @@ struct ReminderEditView: View {
                     }
                 }
             }
-            .navigationTitle(reminder == nil ? "Yeni hatırlatıcı" : "Hatırlatıcı")
+            .navigationTitle(note != nil ? "Not hatırlatıcısı" : (reminder == nil ? "Yeni hatırlatıcı" : "Hatırlatıcı"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -109,7 +124,7 @@ struct ReminderEditView: View {
             return
         }
         let parsed = ReminderParser.parse(text)
-        message = parsed.message
+        message = parsed.message.isEmpty ? (note?.title ?? "") : parsed.message
         repeatRule = parsed.repeatRule
         if let wd = parsed.weekday { weekday = wd }
 
@@ -165,6 +180,7 @@ struct ReminderEditView: View {
             target = reminder
         } else {
             target = Reminder(message: text, repeatRule: repeatRule, fireDate: fire)
+            target.noteID = note?.id
             context.insert(target)
         }
         target.message = text

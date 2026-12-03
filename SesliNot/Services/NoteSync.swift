@@ -157,7 +157,10 @@ enum NoteSync {
         let existing = try? context.fetch(FetchDescriptor<Note>(predicate: #Predicate { $0.id == id })).first
 
         if server.deleted {
-            if let existing { context.delete(existing) }
+            if let existing {
+                ReminderScheduler.removeAll(forNote: existing.id, context: context)
+                context.delete(existing)
+            }
             return
         }
         if let existing {
@@ -200,6 +203,7 @@ enum NoteSync {
 
     /// Notu hemen listeden kaldırır; bilgisayara bildirilemezse sonraki eşitlemede bildirilir.
     static func delete(_ note: Note) async {
+        ReminderScheduler.removeAll(forNote: note.id, context: context)
         note.pendingDelete = true
         save()
         // Şu an gönderiliyorsa gönderim bitince sync() sunucudan da siler.

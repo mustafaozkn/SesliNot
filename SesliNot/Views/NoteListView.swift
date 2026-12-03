@@ -72,6 +72,7 @@ struct NoteRow: View {
                         .accessibilityLabel("Siri ile eklendi")
                 }
                 StatusBadge(note: note)
+                DeadlineBadge(note: note)
                 Spacer(minLength: 0)
             }
             .font(.caption)
