@@ -16,6 +16,7 @@ import csv
 import hashlib
 import io
 import re
+import threading
 import unicodedata
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
@@ -453,7 +454,7 @@ _FEE_LINE = re.compile(
 )
 
 
-def pdf_text(data: bytes) -> str:
+def _extract(data: bytes) -> str:
     import pdfplumber
 
     parts = []
@@ -461,6 +462,50 @@ def pdf_text(data: bytes) -> str:
         for page in pdf.pages[:60]:
             parts.append(page.extract_text(x_tolerance=1.5, y_tolerance=3) or "")
     return "\n".join(parts)
+
+
+_EBCDIC_LOCK = threading.Lock()
+# EBCDIC yazı tipinde Türkçe harflerin düştüğü yerler (Akbank ekstreleri)
+_EBCDIC_FIX = str.maketrans({"Þ": "İ", "®": "ş", "¥": "Ş", "^": "ı", "Ð": "ğ", "Ý": "ı", "¡": "ı", "¿": "ş"})
+
+
+def _extract_ebcdic(data: bytes) -> str:
+    """Bazı bankaların PDF'leri harfleri EBCDIC (IBM ana bilgisayar) kodlarıyla saklar ve Unicode eşlemesi
+    koymaz; normal okumada metin "(cid:133)¢¢@..." gibi çıkar. Kodları EBCDIC olarak çözer."""
+    import pdfminer.pdffont as pf
+
+    classes = [c for c in (pf.PDFFont, pf.PDFSimpleFont, pf.PDFCIDFont) if "to_unichr" in c.__dict__]
+    with _EBCDIC_LOCK:
+        saved = {c: c.__dict__["to_unichr"] for c in classes}
+
+        def to_unichr(self, cid):
+            return bytes([cid]).decode("cp037") if 0 <= cid < 256 else ""
+
+        try:
+            for c in classes:
+                c.to_unichr = to_unichr
+            text = _extract(data)
+        finally:
+            for c, f in saved.items():
+                c.to_unichr = f
+    return text.translate(_EBCDIC_FIX)
+
+
+def _readable(text: str) -> float:
+    words = re.findall(r"[A-Za-zÇĞİÖŞÜçğıöşü]{3,}", text)
+    return sum(len(w) for w in words) / max(len(text), 1) - text.count("(cid:") * 0.01
+
+
+def pdf_text(data: bytes) -> str:
+    text = _extract(data)
+    if text.count("(cid:") >= 20:
+        try:
+            alt = _extract_ebcdic(data)
+            if _readable(alt) > _readable(text) and re.search(r"\d{2}[./]\d{2}[./]\d{4}", alt):
+                return alt
+        except Exception:
+            pass
+    return text
 
 
 def _signed(token: str) -> Decimal | None:
@@ -483,6 +528,25 @@ _SECTION_HINTS = {
     "eglence": "Eğlence", "eglence/sanat": "Eğlence", "mobilya & dekorasyon": "Ev", "yapi market": "Ev",
     "telekomunikasyon": "Fatura", "e-ticaret": "Online alışveriş", "online alisveris": "Online alışveriş",
 }
+
+
+_PAREN = re.compile(r"\([^()]*\)")  # "(8.976,64 TL)", "(orjinal tutar 24.00 $)": toplam / döviz tutarı, işlem tutarı değil
+_REMAINING = re.compile(r"[\d.,]+\s*[xX]\s*\d")  # "4.991,53x1": kalan taksitler
+_INSTALLMENT_SLASH = re.compile(r"(\d{1,2})\s*/\s*(\d{1,2})\s*\.?\s*taksit", re.IGNORECASE)
+_FEE_WORDS = ("faizi", "kkdf", "bsmv", "ucreti", "komisyon")
+
+
+def _card_amount(body: str) -> tuple[Decimal | None, int, list]:
+    """Kart satırında işlem tutarını bulur. (tutar, açıklamanın bittiği yer, tüm tutar eşleşmeleri)"""
+    work = body.replace("(-)", "-")                     # Akbank: "28,000.00(-)" = karta giren para
+    work = _PAREN.sub(lambda m: " " * len(m[0]), work)  # parantez içleri (uzunluk korunur)
+    tokens = list(_AMOUNT_ANY.finditer(work))
+    usable = [t for t in tokens
+              if not _REMAINING.match(work, t.start())
+              and not work[max(0, t.start() - 2):t.start()].strip().endswith("=")]
+    pick = usable[-1] if usable else (tokens[-1] if tokens else None)
+    first = min([t.start() for t in tokens] + [m.start() for m in _PAREN.finditer(body.replace("(-)", "-"))] or [len(body)])
+    return (_signed(pick[0]) if pick else None), first, tokens
 
 
 def parse_pdf_lines(text: str, kind: str | None = None, cutoff: date | None = None) -> tuple[list[RawTxn], bool]:
@@ -517,10 +581,18 @@ def parse_pdf_lines(text: str, kind: str | None = None, cutoff: date | None = No
         desc = body[: tokens[0].start()].strip(" -*")
         n = total = None
         if kind == "card":
-            amount = _signed(tokens[-1][0])
+            amount, cut, _ = _card_amount(body)
+            desc = body[:cut].strip(" -*(")
             if ix := _INSTALLMENT_X.search(body):
                 total = int(ix[1])
                 n = int(ix[2]) if ix[2] else None
+            elif isl := _INSTALLMENT_SLASH.search(body):
+                a, b = int(isl[1]), int(isl[2])
+                n, total = min(a, b), max(a, b)   # Akbank "3/2.taksit" = 3 taksitin 2.'si
+            if any(w in ascii_fold(desc) for w in _FEE_WORDS):
+                if amount and amount > 0:
+                    txns.append(RawTxn(d, desc, amount))
+                continue
         else:
             amount = parse_amount(tokens[0][0])
             if len(tokens) > 1:
@@ -548,7 +620,7 @@ _LAST4_PHRASES = (
     re.compile(r"[*x•]{2,}\s?(\d{4})(?!\d)"),
 )
 _DATE_TOKEN = re.compile(r"(\d{1,2}[./-]\d{1,2}[./-]\d{2,4}|\d{1,2}\s+[a-z]{3,8}\s+\d{4})")
-_MONEY_TOKEN = re.compile(r"-?(?:\d{1,3}(?:\.\d{3})+|\d+),\d{2}")
+_MONEY_TOKEN = re.compile(r"-?(?:\d{1,3}(?:[.,]\d{3})+|\d+)[.,]\d{2}")
 
 
 def _card_last4(folded: str) -> str | None:
@@ -579,7 +651,7 @@ def statement_meta(text: str, kind: str | None) -> dict:
     meta["cutoff_date"] = parse_date(_after(folded, ("hesap kesim tarihi", "kesim tarihi", "ekstre tarihi"), _DATE_TOKEN))
     meta["due_date"] = parse_date(_after(folded, ("son odeme tarihi",), _DATE_TOKEN))
     total = _after(folded, ("donem borcu", "toplam borc", "ekstre borcu"), _MONEY_TOKEN)
-    minimum = _after(folded, ("asgari odeme tutari", "asgari odeme", "min. odeme tutari", "minimum odeme tutari", "min odeme tutari"), _MONEY_TOKEN)
+    minimum = _after(folded, ("asgari odeme tutari", "asgari odeme", "min. odeme tutari", "minimum odeme tutari", "min odeme tutari", "en az odeme tutar"), _MONEY_TOKEN)
     meta["statement_total"] = abs(parse_amount(total)) if total and parse_amount(total) is not None else None
     meta["min_payment"] = abs(parse_amount(minimum)) if minimum and parse_amount(minimum) is not None else None
     if kind == "account":
@@ -598,6 +670,15 @@ def statement_meta(text: str, kind: str | None) -> dict:
 def _with_meta(result: ParseResult) -> ParseResult:
     for k, v in statement_meta(result.text, result.kind).items():
         setattr(result, k, v)
+    # Bazı bankalar (ör. Akbank) taksiti ilk alışveriş tarihiyle yazar ("07/03/2026 ... 9/9.taksit").
+    # Taksit bu ekstrede ödendiği için ekstre kesim tarihine alınır; yoksa aylık analiz ve dönem aralığı kayar.
+    if result.cutoff_date:
+        old = result.cutoff_date - timedelta(days=40)
+        result.txns = [
+            RawTxn(result.cutoff_date, t.description, t.amount, t.inst_no, t.inst_total, t.hint)
+            if t.inst_total and t.date < old else t
+            for t in result.txns
+        ]
     return result
 
 

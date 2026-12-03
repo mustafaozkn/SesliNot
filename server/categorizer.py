@@ -28,7 +28,7 @@ KEYWORDS: list[tuple[str, str]] = [
     ("kim market", "Market"), ("onur market", "Market"), ("bakkal", "Market"), ("manav", "Market"),
     ("kasap", "Market"), ("firin", "Market"), ("ekmek", "Market"), ("tarim kredi", "Market"),
     # Abonelik
-    ("netflix", "Abonelik"), ("spotify", "Abonelik"), ("youtube", "Abonelik"), ("google one", "Abonelik"),
+    ("amazonprime", "Abonelik"), ("netflix", "Abonelik"), ("spotify", "Abonelik"), ("youtube", "Abonelik"), ("google one", "Abonelik"),
     ("apple.com/bill", "Abonelik"), ("apple.com", "Abonelik"), ("itunes", "Abonelik"), ("icloud", "Abonelik"),
     ("disney", "Abonelik"), ("prime video", "Abonelik"), ("amazon prime", "Abonelik"), ("exxen", "Abonelik"),
     ("blutv", "Abonelik"), ("tabii", "Abonelik"), ("gain ", "Abonelik"), ("tod ", "Abonelik"), ("digiturk", "Abonelik"),
