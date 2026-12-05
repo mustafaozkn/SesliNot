@@ -8,6 +8,7 @@ struct FinanceView: View {
     @State private var showAddExpense = false
     @State private var showStatements = false
     @State private var showBudgets = false
+    @State private var paymentDraft: PaymentDraft?
     @State private var path: [TransactionFilter] = []
     @AppStorage("financeMode") private var mode = 0   // 0 = takvim ayı, 1 = ekstre dönemi
 
@@ -33,18 +34,20 @@ struct FinanceView: View {
                 }
 
                 if mode == 1 {
-                    CyclesSections(cycles: store.cycles)
+                    CyclesSections(cycles: store.cycles) { paymentDraft = PaymentDraft(cycle: $0) }
                 } else if let s = store.summary {
                     headerSection(s)
                     if s.total == 0 && s.transactionCount == 0 {
                         emptySection
                     } else {
+                        if let sources = s.sources, !sources.isEmpty { sourcesSection(s, sources) }
                         chartSection(s)
                         if !s.warnings.isEmpty { warningsSection(s) }
                         if !s.insights.isEmpty { insightsSection(s) }
                         categoriesSection(s)
                         if !s.topMerchants.isEmpty { merchantsSection(s) }
                     }
+                    paymentsSection(s)
                     recurringSection
                     installmentsSection
                 } else if store.isLoading {
@@ -67,6 +70,9 @@ struct FinanceView: View {
                         Button { showStatements = true } label: {
                             Label("Ekstre yükle / ekstrelerim", systemImage: "doc.text")
                         }
+                        Button { paymentDraft = PaymentDraft() } label: {
+                            Label("Ödeme ekle", systemImage: "checkmark.seal")
+                        }
                         Button { showBudgets = true } label: {
                             Label("Bütçeler", systemImage: "gauge.with.dots.needle.50percent")
                         }
@@ -82,14 +88,19 @@ struct FinanceView: View {
                 }
             }
             .safeAreaInset(edge: .bottom) {
-                HStack(spacing: 16) {
+                HStack(spacing: 10) {
                     Button { showStatements = true } label: {
-                        Label("Ekstre yükle", systemImage: "doc.badge.plus")
+                        Label("Ekstre", systemImage: "doc.badge.plus")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                    Button { paymentDraft = PaymentDraft() } label: {
+                        Label("Ödeme", systemImage: "checkmark.seal")
                             .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.bordered)
                     Button { showAddExpense = true } label: {
-                        Label("Harcama ekle", systemImage: "plus")
+                        Label("Harcama", systemImage: "plus")
                             .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.borderedProminent)
@@ -113,6 +124,12 @@ struct FinanceView: View {
         }
         .sheet(isPresented: $showBudgets, onDismiss: { Task { await store.load() } }) {
             BudgetsView(spent: store.summary?.categories ?? [])
+        }
+        .sheet(item: $paymentDraft, onDismiss: { Task { await store.load() } }) { draft in
+            AddPaymentView(cycles: store.cycles?.cycles ?? [],
+                           recentMethods: store.payments?.recentMethods ?? [],
+                           recentPayees: store.payments?.recentPayees ?? [],
+                           preselected: draft.cycle)
         }
     }
 
@@ -210,6 +227,75 @@ struct FinanceView: View {
             }
             .frame(height: 260)
             .padding(.vertical, 8)
+        }
+    }
+
+    private func sourcesSection(_ s: FinanceSummary, _ sources: [SpendingSource]) -> some View {
+        Section {
+            ForEach(sources) { src in
+                NavigationLink(value: filter(for: src, month: s.month)) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Image(systemName: src.symbol).frame(width: 24).foregroundStyle(.tint)
+                            Text(src.label).lineLimit(1)
+                            Spacer()
+                            VStack(alignment: .trailing, spacing: 0) {
+                                Text(Money.format(src.amount)).monospacedDigit()
+                                Text("%\(Int((src.share * 100).rounded())) · \(src.count) işlem")
+                                    .font(.caption2).foregroundStyle(.secondary)
+                            }
+                        }
+                        ProgressView(value: max(0, min(src.share, 1)))
+                    }
+                    .padding(.vertical, 2)
+                }
+            }
+        } header: {
+            Text("Kartlara ve hesaplara göre")
+        } footer: {
+            Text("Takvim ayına göre. Kartın dönem borcunu görmek için üstten “Ekstre dönemi”ni seç.")
+        }
+    }
+
+    private func filter(for src: SpendingSource, month: String) -> TransactionFilter {
+        switch src.type {
+        case "manual":
+            TransactionFilter(month: month, source: "manual", title: src.label)
+        default:
+            TransactionFilter(month: month, bank: src.bank, cardLast4: src.cardLast4,
+                              doc: src.type, title: "\(src.label) · \(FinanceDates.monthName(month))")
+        }
+    }
+
+    private func paymentsSection(_ s: FinanceSummary) -> some View {
+        let items = store.payments?.payments ?? []
+        return Section {
+            ForEach(items) { p in
+                PaymentRow(payment: p)
+                    .swipeActions {
+                        Button("Sil", role: .destructive) { Task { await deletePayment(p) } }
+                    }
+            }
+            Button { paymentDraft = PaymentDraft() } label: {
+                Label("Ödeme ekle", systemImage: "plus.circle")
+            }
+        } header: {
+            Text("\(FinanceDates.monthName(s.month)) ayında yaptığın ödemeler")
+        } footer: {
+            if items.isEmpty {
+                Text("Kart borcunu, kirayı, krediyi ödeyince buraya yaz: neye, ne kadar, hangi hesaptan. Kart borcunda ekstrenin kalan borcu düşer.")
+            } else {
+                Text("Toplam \(Money.format(store.payments?.total ?? 0, decimals: 2)). Silmek için sola kaydır.")
+            }
+        }
+    }
+
+    private func deletePayment(_ p: Payment) async {
+        do {
+            try await ExpenseSync.api().deletePayment(id: p.id)
+            await store.load()
+        } catch {
+            store.error = errorText(error)
         }
     }
 
@@ -319,6 +405,7 @@ struct FinanceView: View {
 /// "Ekstre dönemi" görünümü: açık dönemler ve kesilmiş ekstreler, kart kart.
 struct CyclesSections: View {
     let cycles: CyclesResponse?
+    var onPay: (BillingCycle) -> Void = { _ in }
 
     var body: some View {
         if let cycles, !(cycles.cycles.isEmpty && cycles.open.isEmpty) {
@@ -348,13 +435,25 @@ struct CyclesSections: View {
                 }
             }
             if !cycles.cycles.isEmpty {
-                Section("Kesilmiş ekstreler") {
+                Section {
                     ForEach(cycles.cycles) { c in
                         NavigationLink(value: TransactionFilter(statementID: c.statementId,
                                                                 title: "\(c.card) · \(FinanceDates.shortDay(c.periodEnd ?? ""))")) {
                             CycleRow(cycle: c)
                         }
+                        .swipeActions(edge: .leading) {
+                            if !c.isPaid {
+                                Button("Ödedim") { onPay(c) }.tint(.green)
+                            }
+                        }
+                        .contextMenu {
+                            Button { onPay(c) } label: { Label("Ödeme ekle", systemImage: "checkmark.seal") }
+                        }
                     }
+                } header: {
+                    Text("Kesilmiş ekstreler")
+                } footer: {
+                    Text("Ödediğinde ekstreyi sağa kaydırıp “Ödedim”e dokun; kalan borç düşer.")
                 }
             }
         } else {
@@ -395,16 +494,54 @@ struct CycleRow: View {
                 Text("\(FinanceDates.shortDay(a)) – \(FinanceDates.shortDay(b)) · \(c.count) işlem")
                     .font(.caption).foregroundStyle(.secondary)
             }
-            if let due = c.dueDate {
+            if c.isPaid {
+                Label("Ödendi · \(Money.format(c.paid ?? 0, decimals: 2))", systemImage: "checkmark.seal.fill")
+                    .font(.caption).foregroundStyle(.green)
+            } else if let due = c.dueDate {
                 let overdue = (FinanceDates.date(due) ?? .distantFuture) < Calendar.current.startOfDay(for: Date())
                 HStack(spacing: 8) {
                     Label("Son ödeme \(FinanceDates.shortDay(due))", systemImage: "calendar")
-                    if let m = c.minPayment { Text("Asgari \(Money.format(m))") }
+                    if let m = c.minPayment, (c.paid ?? 0) < m { Text("Asgari \(Money.format(m))") }
                 }
                 .font(.caption)
-                .foregroundStyle(overdue ? Color.secondary : Color.orange)
+                .foregroundStyle(overdue ? Color.red : Color.orange)
+            }
+            if !c.isPaid, let paid = c.paid, paid > 0 {
+                Text("Ödenen \(Money.format(paid, decimals: 2)) · kalan \(Money.format(c.remaining ?? 0, decimals: 2))")
+                    .font(.caption).foregroundStyle(.secondary)
             }
             categoryLine(c.topCategories)
+        }
+        .padding(.vertical, 2)
+    }
+}
+
+struct PaymentDraft: Identifiable {
+    let id = UUID()
+    var cycle: BillingCycle?
+}
+
+struct PaymentRow: View {
+    let payment: Payment
+
+    var body: some View {
+        let p = payment
+        HStack(alignment: .top) {
+            Image(systemName: p.statementId != nil || p.bank != nil ? "creditcard" : "checkmark.seal")
+                .frame(width: 24).foregroundStyle(.green)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(p.payee).lineLimit(1)
+                Text(([FinanceDates.shortDay(p.date)] + [p.method].compactMap { $0 }).joined(separator: " · "))
+                    .font(.caption).foregroundStyle(.secondary)
+                if let note = p.note {
+                    Text(note).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                }
+                if p.countsAsExpense {
+                    Text("Harcamalara da eklendi").font(.caption2).foregroundStyle(.secondary)
+                }
+            }
+            Spacer()
+            Text(Money.format(p.amount, decimals: 2)).monospacedDigit()
         }
         .padding(.vertical, 2)
     }
@@ -424,6 +561,8 @@ struct TransactionFilter: Hashable {
     var cardLast4: String?
     var from: String?
     var to: String?
+    var doc: String?          // card | account
+    var source: String?       // manual
     var title: String?
 }
 

@@ -49,6 +49,20 @@ CREATE TABLE IF NOT EXISTS merchant_rules (
     source TEXT NOT NULL,                    -- ai | user
     updated_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS payments (
+    id TEXT PRIMARY KEY,
+    date TEXT NOT NULL,                      -- YYYY-MM-DD, ödemenin yapıldığı gün
+    amount REAL NOT NULL,
+    payee TEXT NOT NULL,                     -- neye ödendi (kart, kira, kredi...)
+    statement_id TEXT,                       -- kart borcuysa hangi ekstre
+    bank TEXT,
+    card_last4 TEXT,
+    method TEXT,                             -- nereden ödendi (ör. Halkbank vadesiz)
+    note TEXT,
+    expense_txn_id TEXT,                     -- "harcama olarak da say" denince eklenen işlem
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS pay_date ON payments(date);
 CREATE TABLE IF NOT EXISTS budgets (
     category TEXT PRIMARY KEY,
     monthly_limit REAL NOT NULL
@@ -155,6 +169,8 @@ class FinanceDB:
     def delete_statement(self, statement_id: str) -> int:
         n = self.clear_statement_txns(statement_id)
         self.x("DELETE FROM statements WHERE id = ?", (statement_id,))
+        # Ödeme kayıtları kalır; yalnızca ekstreyle bağı kopar.
+        self.x("UPDATE payments SET statement_id = NULL WHERE statement_id = ?", (statement_id,))
         return n
 
     # ------------------------------------------------------------ dönem içi → kesin ekstre
@@ -314,4 +330,19 @@ def txn_to_api(row: sqlite3.Row) -> dict:
         "installment": f"{row['inst_no']}/{row['inst_total']}" if row["inst_no"] else None,
         "source": row["source"],
         "statementId": row["statement_id"],
+    }
+
+
+def payment_to_api(row: sqlite3.Row) -> dict:
+    return {
+        "id": row["id"],
+        "date": row["date"],
+        "amount": round(row["amount"], 2),
+        "payee": row["payee"],
+        "statementId": row["statement_id"],
+        "bank": row["bank"],
+        "cardLast4": row["card_last4"],
+        "method": row["method"],
+        "note": row["note"],
+        "countsAsExpense": row["expense_txn_id"] is not None,
     }

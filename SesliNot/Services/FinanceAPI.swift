@@ -37,6 +37,49 @@ struct FinanceSummary: Decodable, Sendable {
     let upcomingInstallments: Double
     let pendingStatements: Int
     let uncategorized: Int
+    let sources: [SpendingSource]?     // kart kart / hesap hesap
+    let paymentsTotal: Double?
+}
+
+/// Ayın harcamalarının hangi karttan / hesaptan yapıldığı.
+struct SpendingSource: Decodable, Identifiable, Sendable {
+    let label: String
+    let type: String          // card | account | manual
+    let bank: String?
+    let cardLast4: String?
+    let amount: Double
+    let count: Int
+    let share: Double
+    var id: String { "\(type)-\(bank ?? "")-\(cardLast4 ?? "")" }
+
+    var symbol: String {
+        switch type {
+        case "card": "creditcard"
+        case "account": "building.columns"
+        default: "hand.point.up.left"
+        }
+    }
+}
+
+/// Yapılan bir ödeme: kart borcu, kira, kredi, fatura…
+struct Payment: Decodable, Identifiable, Sendable {
+    let id: String
+    let date: String
+    let amount: Double
+    let payee: String
+    let statementId: String?
+    let bank: String?
+    let cardLast4: String?
+    let method: String?
+    let note: String?
+    let countsAsExpense: Bool
+}
+
+struct PaymentsResponse: Decodable, Sendable {
+    let payments: [Payment]
+    let total: Double
+    let recentMethods: [String]
+    let recentPayees: [String]
 }
 
 struct FinanceTransaction: Decodable, Identifiable, Sendable {
@@ -126,7 +169,18 @@ struct BillingCycle: Decodable, Identifiable, Sendable {
     let spent: Double
     let count: Int
     let topCategories: [CycleCategory]
+    let paid: Double?
+    let paymentCount: Int?
+    let remaining: Double?
     var id: String { statementId }
+
+    var isPaid: Bool { (paid ?? 0) > 0 && (remaining ?? 1) <= 0.01 }
+
+    /// "Garanti BBVA •1234 · Kasım ekstresi"
+    var title: String {
+        guard let end = periodEnd else { return card }
+        return "\(card) · \(FinanceDates.monthName(String(end.prefix(7)))) ekstresi"
+    }
 }
 
 /// Son ekstreden bu yana dönem içi listelerden gelen harcamalar (henüz kesilmemiş dönem).
@@ -222,6 +276,8 @@ extension ServerAPI {
         add("card", filter.cardLast4)
         add("from", filter.from)
         add("to", filter.to)
+        add("doc", filter.doc)
+        add("source", filter.source)
         if let search, !search.isEmpty { query.append(URLQueryItem(name: "q", value: search)) }
         let response: TransactionsResponse = try await decode(send("GET", "/finance/transactions", query: query))
         return response.transactions
@@ -294,6 +350,33 @@ extension ServerAPI {
         try await decode(send("GET", "/finance/installments"))
     }
 
+    func payments(month: String?) async throws -> PaymentsResponse {
+        let query = month.map { [URLQueryItem(name: "month", value: $0)] } ?? []
+        return try await decode(send("GET", "/finance/payments", query: query))
+    }
+
+    func addPayment(id: UUID, amount: Double, date: String, payee: String?, statementID: String?,
+                    method: String?, note: String?, countAsExpense: Bool, category: String?) async throws -> Payment {
+        struct Body: Encodable {
+            let id: UUID
+            let amount: Double
+            let date: String
+            let payee: String?
+            let statementId: String?
+            let method: String?
+            let note: String?
+            let countAsExpense: Bool
+            let category: String?
+        }
+        let body = Body(id: id, amount: amount, date: date, payee: payee, statementId: statementID,
+                        method: method, note: note, countAsExpense: countAsExpense, category: category)
+        return try await decode(send("POST", "/finance/payments", body: body))
+    }
+
+    func deletePayment(id: String) async throws {
+        _ = try await send("DELETE", "/finance/payments/\(id)")
+    }
+
     func budgets() async throws -> [BudgetItem] {
         let response: BudgetsResponse = try await decode(send("GET", "/finance/budgets"))
         return response.budgets
@@ -338,6 +421,12 @@ enum FinanceDates {
     static func monthTitle(_ month: String) -> String {
         guard let d = parse(month, "yyyy-MM") else { return month }
         return formatter("LLLL yyyy").string(from: d).capitalized(with: Locale(identifier: "tr_TR"))
+    }
+
+    /// "2026-11" → "Kasım"
+    static func monthName(_ month: String) -> String {
+        guard let d = parse(month, "yyyy-MM") else { return month }
+        return formatter("LLLL").string(from: d).capitalized(with: Locale(identifier: "tr_TR"))
     }
 
     /// "2027-03" → "Mar 2027"

@@ -703,6 +703,13 @@ Yeni dosyalar: `Models/PendingExpense.swift`, `Services/FinanceAPI.swift`, `Expe
 - **Kesilmiş ekstreler:** Her ekstrenin tarih aralığı, dönem borcu, asgari ödeme ve son ödeme tarihi. Dokununca o ekstrenin işlemleri açılır.
 - Son ödeme tarihinden **2 gün önce** ve **son gün** sabah 10'da bildirim gelir (bildirim izni verdiysen).
 
+**Kart kart harcama:** Takvim ayı görünümünde **Kartlara ve hesaplara göre** bölümü o ay hangi karttan / hesaptan ne kadar harcadığını gösterir. Dokununca o kartın o ayki işlemleri açılır. Elle ve Siri ile eklenenler ayrı satırda görünür.
+
+**Ödemeler (borcu ödeyince):** Alttaki **Ödeme** düğmesi (ya da Ekstre dönemi görünümünde ekstreyi **sağa kaydır > Ödedim**):
+- **Kart borcu:** Listeden ekstreyi seç (ör. "Garanti BBVA · Kasım ekstresi"). **Kalanın tamamı** ya da **Asgari** düğmesi tutarı doldurur, istersen kendin yaz. **Nereden ödedin** kısmına hangi hesaptan ödediğini yaz (ör. "Halkbank vadesiz"); bir kez yazdığın sonra düğme olarak çıkar. Ekstrede "ödenen / kalan" görünür. Tamamı ödenince "Ödendi" yazar ve son ödeme bildirimi kapanır. Kart borcu ödemesi harcama sayılmaz; harcamalar zaten ekstrede.
+- **Başka bir şey (kira, kredi, fatura):** "Başka bir şey"i seç, neye ödediğini yaz. **Harcamalara da ekle** açıksa o ayın harcamalarına da eklenir (kira, aidat gibi); başka bir borcu kapatıyorsan kapat.
+- Takvim ayı görünümünde **"Aralık ayında yaptığın ödemeler"** bölümü o ay neye, ne kadar, nereden ödediğini listeler. Yanlış girdiysen sola kaydırıp sil.
+
 **Kategori düzeltme:** Bir kategoriye ya da **⋯ > Tüm işlemler**'e gir, yanlış sınıflanmış işleme dokun ve doğru kategoriyi seç. Aynı yerdeki tüm işlemler o kategoriye geçer, sonraki ekstrelerde de öyle sınıflanır.
 
 **Elle harcama:** **Harcama ekle** > üstteki kutuya "dün benzine 1.250 TL" yaz (ya da klavyedeki mikrofonla söyle). Tutar, açıklama ve tarih dolar. Kategori "Otomatik" kalırsa bilgisayar belirler.
@@ -721,5 +728,7 @@ Yeni dosyalar: `Models/PendingExpense.swift`, `Services/FinanceAPI.swift`, `Expe
 - [ ] "markete 450 lira" yazınca tutar 450, açıklama "Markete" oldu mu?
 - [ ] Siri: "Sesli Not'a harcama ekle" çalışıyor mu?
 - [ ] Küçük bir bütçe koyunca bildirim geldi mi?
+- [ ] Takvim ayında kartlar ayrı ayrı görünüyor mu?
+- [ ] Bir ekstreye ödeme girdim; "ödenen / kalan" doğru mu?
 
 > Bankaların ekstre biçimleri çok farklı. Bir ekstre yanlış ya da eksik okunursa bana hangi banka olduğunu ve hata mesajını yaz (dosyanın kendisini paylaşma).

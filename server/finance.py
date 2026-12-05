@@ -16,6 +16,9 @@ Uç noktalar (hepsi "notes" izinli anahtar ister)
   GET    /finance/installments             -> devam eden taksitler ve önümüzdeki aylar
   GET    /finance/budgets, PUT /finance/budgets
   GET    /finance/categories
+  GET    /finance/payments?month=YYYY-MM   -> yapılan ödemeler (kart borcu, kira, kredi...)
+  POST   /finance/payments                 -> ödeme kaydet; kart ekstresine bağlanabilir
+  DELETE /finance/payments/{id}
 """
 
 from __future__ import annotations
@@ -35,7 +38,7 @@ from fastapi import APIRouter, HTTPException, Query, Request, UploadFile
 from pydantic import BaseModel, Field
 
 from categorizer import CATEGORIES, classify_kind, keyword_category, merchant_key, merchant_name
-from finance_db import FinanceDB, now_iso, statement_to_api, txn_to_api
+from finance_db import FinanceDB, now_iso, payment_to_api, statement_to_api, txn_to_api
 from llm import LLMError, chat_json
 from statement_parser import (
     RawTxn,
@@ -533,6 +536,7 @@ def build_summary(month: str | None) -> dict:
     if upcoming:
         insights.append(f"Önümüzdeki ay {tl(upcoming)} taksit ödemen var.")
 
+    paid = fdb.one("SELECT COALESCE(SUM(amount), 0) AS s FROM payments WHERE substr(date, 1, 7) = ?", (month,))["s"]
     statuses = fdb.one(
         "SELECT SUM(status IN ('queued', 'processing')) AS pending FROM statements")
     uncategorized = fdb.one(
@@ -555,7 +559,58 @@ def build_summary(month: str | None) -> dict:
         "upcomingInstallments": round(upcoming, 2),
         "pendingStatements": int(statuses["pending"] or 0) if statuses else 0,
         "uncategorized": uncategorized["n"] if uncategorized else 0,
+        "sources": spending_by_source(month, total),
+        "paymentsTotal": round(paid, 2),
     }
+
+
+def spending_by_source(month: str, total: float) -> list[dict]:
+    """Ayın harcamaları kart kart / hesap hesap. Kart numarası bilinmeyen dönem içi liste,
+    o bankanın bilinen tek kartına sayılır."""
+    rows = fdb.q(
+        """SELECT t.amount, t.kind, s.bank, s.card_last4, s.kind AS skind, s.doc_type
+           FROM active_txns t LEFT JOIN statements s ON s.id = t.statement_id
+           WHERE t.kind IN ('expense', 'refund') AND substr(t.date, 1, 7) = ?""",
+        (month,),
+    )
+    known: dict[str, set] = defaultdict(set)
+    for r in fdb.q("SELECT DISTINCT bank, card_last4 FROM statements WHERE bank IS NOT NULL AND card_last4 IS NOT NULL"):
+        known[r["bank"]].add(r["card_last4"])
+
+    groups: dict[tuple, list] = {}
+    for r in rows:
+        if r["bank"] is None and r["skind"] is None and r["doc_type"] is None:
+            key = ("manual", None, None)
+        elif r["doc_type"] in ("statement", "interim") or r["skind"] == "card":
+            last4 = r["card_last4"]
+            if last4 is None and len(known[r["bank"]]) == 1:
+                last4 = next(iter(known[r["bank"]]))
+            key = ("card", r["bank"], last4)
+        else:
+            key = ("account", r["bank"], None)
+        g = groups.setdefault(key, [0.0, 0])
+        g[0] += r["amount"] if r["kind"] == "expense" else -r["amount"]
+        g[1] += 1
+
+    out = []
+    for (kind, bank, last4), (amount, count) in groups.items():
+        if kind == "manual":
+            label = "Elle / sesle eklenen"
+        elif kind == "card":
+            label = _card_label(bank, last4)
+        else:
+            label = f"{bank or 'Banka'} hesabı"
+        out.append({
+            "label": label,
+            "type": kind,
+            "bank": bank,
+            "cardLast4": last4,
+            "amount": round(amount, 2),
+            "count": count,
+            "share": round(amount / total, 4) if total > 0 else 0,
+        })
+    out.sort(key=lambda g: -g["amount"])
+    return out
 
 
 # ---------------------------------------------------------------- uç noktalar
@@ -642,6 +697,8 @@ def build_cycles() -> dict:
            ORDER BY COALESCE(cutoff_date, period_end) DESC""")
     cycles: list[dict] = []
     last_cut: dict[tuple, str] = {}
+    paid_by = {r["statement_id"]: (r["s"], r["n"]) for r in fdb.q(
+        "SELECT statement_id, SUM(amount) AS s, COUNT(*) AS n FROM payments WHERE statement_id IS NOT NULL GROUP BY statement_id")}
     for st in finals:
         rows = fdb.q("SELECT * FROM active_txns WHERE statement_id = ?", (st["id"],))
         spent, count, top = _spend(rows)
@@ -661,6 +718,10 @@ def build_cycles() -> dict:
             "spent": spent,
             "count": count,
             "topCategories": top,
+            "paid": round(paid_by.get(st["id"], (0, 0))[0], 2),
+            "paymentCount": paid_by.get(st["id"], (0, 0))[1],
+            "remaining": round(max(st["statement_total"] - paid_by.get(st["id"], (0, 0))[0], 0), 2)
+            if st["statement_total"] is not None else None,
         })
 
     # Açık dönem: son kesin ekstreden sonra dönem içi listelerden gelen harcamalar.
@@ -727,6 +788,8 @@ async def transactions(
     statement: uuid.UUID | None = None,
     bank: str | None = Query(None, max_length=60),
     card: str | None = Query(None, pattern=r"^\d{4}$"),
+    doc: str | None = Query(None, pattern=r"^(card|account)$"),
+    source: str | None = Query(None, pattern=r"^(manual|statement)$"),
     date_from: str | None = Query(None, alias="from", pattern=r"^\d{4}-\d{2}-\d{2}$"),
     date_to: str | None = Query(None, alias="to", pattern=r"^\d{4}-\d{2}-\d{2}$"),
     limit: int = Query(500, ge=1, le=2000),
@@ -741,7 +804,14 @@ async def transactions(
         if card:
             sql += " AND (card_last4 IS NULL OR card_last4 = ?)"
             params.append(card)
+        if doc == "card":
+            sql += " AND (doc_type IN ('statement', 'interim') OR kind = 'card')"
+        elif doc == "account":
+            sql += " AND NOT (COALESCE(doc_type, '') IN ('statement', 'interim') OR COALESCE(kind, '') = 'card')"
         sql += ")"
+    if source:
+        sql += " AND source = ?"
+        params.append(source)
     if date_from:
         sql += " AND date >= ?"
         params.append(date_from)
@@ -859,3 +929,95 @@ async def put_budgets(body: BudgetUpdate):
             raise HTTPException(422, f"Geçersiz kategori: {category}")
         fdb.set_budget(category, limit)
     return await get_budgets()
+
+
+# ---------------------------------------------------------------- ödemeler
+
+
+class PaymentCreate(BaseModel):
+    id: uuid.UUID
+    amount: float = Field(gt=0, lt=10_000_000)
+    date: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}$")
+    payee: str | None = Field(None, max_length=120)
+    statementId: uuid.UUID | None = None
+    method: str | None = Field(None, max_length=80)
+    note: str | None = Field(None, max_length=300)
+    countAsExpense: bool = False
+    category: str | None = None
+
+
+def _clean(text: str | None) -> str | None:
+    text = " ".join((text or "").split())
+    return text or None
+
+
+@router.get("/payments")
+async def list_payments(month: str | None = Query(None, pattern=r"^\d{4}-\d{2}$")):
+    sql, params = "SELECT * FROM payments", []
+    if month:
+        sql += " WHERE substr(date, 1, 7) = ?"
+        params.append(month)
+    rows = fdb.q(sql + " ORDER BY date DESC, created_at DESC", params)
+    methods = [r["method"] for r in fdb.q(
+        """SELECT method, MAX(date) AS d FROM payments WHERE method IS NOT NULL
+           GROUP BY method ORDER BY d DESC LIMIT 8""")]
+    payees = [r["payee"] for r in fdb.q(
+        """SELECT payee, MAX(date) AS d FROM payments WHERE statement_id IS NULL AND bank IS NULL
+           GROUP BY payee ORDER BY d DESC LIMIT 8""")]
+    return {
+        "payments": [payment_to_api(r) for r in rows],
+        "total": round(sum(r["amount"] for r in rows), 2),
+        "recentMethods": methods,
+        "recentPayees": payees,
+    }
+
+
+@router.post("/payments")
+async def add_payment(body: PaymentCreate):
+    pid = str(body.id)
+    existing = fdb.one("SELECT * FROM payments WHERE id = ?", (pid,))
+    if existing:
+        return payment_to_api(existing)
+    payee, bank, last4, sid = _clean(body.payee), None, None, None
+    if body.statementId:
+        st = fdb.one("SELECT * FROM statements WHERE id = ?", (str(body.statementId),))
+        if not st:
+            raise HTTPException(404, "Ekstre bulunamadı")
+        sid, bank, last4 = st["id"], st["bank"], st["card_last4"]
+        payee = payee or f"{_card_label(bank, last4)} kart borcu"
+    if not payee:
+        raise HTTPException(422, "Neye ödediğini yaz")
+    if body.category and body.category not in CATEGORIES:
+        raise HTTPException(422, "Geçersiz kategori")
+
+    expense_id = None
+    # Kart borcu ödemesi harcama sayılmaz (harcamalar zaten ekstrede); kira, kredi gibi ödemeler sayılabilir.
+    if body.countAsExpense and not sid:
+        expense_id = str(uuid.uuid4())
+        category, source = (body.category, "user") if body.category else _categorize(payee, "expense")
+        fdb.insert_txn(
+            id=expense_id, statement_id=None, date=body.date, description=payee, merchant=payee[:60],
+            merchant_key=merchant_key(payee), amount=round(body.amount, 2), kind="expense",
+            category=category, category_source=source, inst_no=None, inst_total=None,
+            source="manual", fingerprint=f"payment:{pid}",
+        )
+        if category is None:
+            wake.set()
+    fdb.x(
+        """INSERT INTO payments (id, date, amount, payee, statement_id, bank, card_last4, method, note,
+           expense_txn_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+        (pid, body.date, round(body.amount, 2), payee, sid, bank, last4, _clean(body.method),
+         _clean(body.note), expense_id, now_iso()),
+    )
+    return payment_to_api(fdb.one("SELECT * FROM payments WHERE id = ?", (pid,)))
+
+
+@router.delete("/payments/{payment_id}")
+async def delete_payment(payment_id: uuid.UUID):
+    row = fdb.one("SELECT * FROM payments WHERE id = ?", (str(payment_id),))
+    if not row:
+        raise HTTPException(404, "Ödeme bulunamadı")
+    if row["expense_txn_id"]:
+        fdb.x("DELETE FROM transactions WHERE id = ?", (row["expense_txn_id"],))
+    fdb.x("DELETE FROM payments WHERE id = ?", (str(payment_id),))
+    return {"deleted": True}

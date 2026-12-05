@@ -11,6 +11,7 @@ final class FinanceStore {
     var recurring: RecurringResponse?
     var installments: InstallmentsResponse?
     var cycles: CyclesResponse?
+    var payments: PaymentsResponse?
     var isLoading = false
     var error: String?
 
@@ -29,6 +30,7 @@ final class FinanceStore {
             recurring = try? await r
             installments = try? await i
             cycles = try? await c
+            payments = try? await api.payments(month: loaded.month)
             error = nil
             await BudgetAlerts.check(loaded)
             if let cycles { await DueDateReminders.update(cycles.cycles) }
@@ -65,20 +67,22 @@ enum DueDateReminders {
 
         let cal = Calendar.current
         var wanted: [String: (Date, UNMutableNotificationContent)] = [:]
-        for c in latest.values {
+        for c in latest.values where !c.isPaid {
             guard let dueText = c.dueDate,
                   let due = FinanceDates.date(dueText),
                   let dueMorning = cal.date(bySettingHour: 10, minute: 0, second: 0, of: due) else { continue }
-            let amount = c.statementTotal.map { Money.format($0, decimals: 2) } ?? Money.format(c.spent, decimals: 2)
+            let debt = (c.paid ?? 0) > 0 ? c.remaining : c.statementTotal
+            let amount = Money.format(debt ?? c.spent, decimals: 2)
             for daysBefore in [2, 0] {
                 guard let fire = cal.date(byAdding: .day, value: -daysBefore, to: dueMorning), fire > Date() else { continue }
                 let content = UNMutableNotificationContent()
                 content.title = daysBefore == 0 ? "Bugün son ödeme: \(c.card)" : "Kart son ödeme: \(FinanceDates.shortDay(dueText))"
                 content.body = daysBefore == 0
-                    ? "Dönem borcu \(amount)."
-                    : "\(c.card) dönem borcu \(amount). Son ödeme \(FinanceDates.dayTitle(dueText))."
+                    ? "Ödenecek \(amount)."
+                    : "\(c.card) ödenecek \(amount). Son ödeme \(FinanceDates.dayTitle(dueText))."
                 content.sound = .default
-                wanted["\(prefix)\(c.statementId)-\(daysBefore)"] = (fire, content)
+                // Ödeme girilince tutar değişir; kimliğe ödenen tutarı ekleyince eski bildirim yenisiyle değişir.
+                wanted["\(prefix)\(c.statementId)-\(daysBefore)-\(Int(c.paid ?? 0))"] = (fire, content)
             }
         }
 
