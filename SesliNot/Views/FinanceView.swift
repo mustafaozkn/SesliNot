@@ -88,24 +88,21 @@ struct FinanceView: View {
                 }
             }
             .safeAreaInset(edge: .bottom) {
-                HStack(spacing: 10) {
+                HStack(spacing: 8) {
                     Button { showStatements = true } label: {
-                        Label("Ekstre", systemImage: "doc.badge.plus")
-                            .frame(maxWidth: .infinity)
+                        BarButtonLabel(title: "Ekstre", symbol: "doc.badge.plus")
                     }
                     .buttonStyle(.bordered)
                     Button { paymentDraft = PaymentDraft() } label: {
-                        Label("Ödeme", systemImage: "checkmark.seal")
-                            .frame(maxWidth: .infinity)
+                        BarButtonLabel(title: "Ödeme", symbol: "checkmark.seal")
                     }
                     .buttonStyle(.bordered)
                     Button { showAddExpense = true } label: {
-                        Label("Harcama", systemImage: "plus")
-                            .frame(maxWidth: .infinity)
+                        BarButtonLabel(title: "Harcama", symbol: "plus")
                     }
                     .buttonStyle(.borderedProminent)
                 }
-                .controlSize(.large)
+                .controlSize(.regular)
                 .padding(.horizontal)
                 .padding(.vertical, 8)
                 .background(.bar)
@@ -539,6 +536,22 @@ struct CycleRow: View {
             categoryLine(c.topCategories)
         }
         .padding(.vertical, 2)
+    }
+}
+
+/// Alttaki düğmelerin yazısı: tek satır, sığmazsa biraz küçülür.
+struct BarButtonLabel: View {
+    let title: String
+    let symbol: String
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Image(systemName: symbol).imageScale(.small)
+            Text(title).lineLimit(1).minimumScaleFactor(0.75)
+        }
+        .font(.subheadline.weight(.medium))
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 4)
     }
 }
 
