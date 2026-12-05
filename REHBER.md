@@ -701,6 +701,8 @@ Yeni dosyalar: `Models/PendingExpense.swift`, `Services/FinanceAPI.swift`, `Expe
 **Ekstre dönemi görünümü:** Harcamalar ekranının üstündeki **Takvim ayı / Ekstre dönemi** seçicisinden **Ekstre dönemi**'ni seç:
 - **Açık dönem:** Son ekstreden bu yana o karta yapılan harcamalar (dönem içi listelerinden).
 - **Kesilmiş ekstreler:** Her ekstrenin tarih aralığı, dönem borcu, asgari ödeme ve son ödeme tarihi. Dokununca o ekstrenin işlemleri açılır.
+- Her ekstrenin altında: **bu ekstreyle biten taksitler** (son taksiti bu ekstrede olanlar, ör. "Teknosa · 6/6"), **devam eden taksitler** (sonraki ekstrelere geçecek aylık tutar) ve o kartta çekilen **abonelikler**.
+- Ana ekrandaki **Abonelikler** ve **Taksitler** listelerinde her satırın altında hangi karttan çekildiği yazar.
 - Son ödeme tarihinden **2 gün önce** ve **son gün** sabah 10'da bildirim gelir (bildirim izni verdiysen).
 
 **Kart kart harcama:** Takvim ayı görünümünde **Kartlara ve hesaplara göre** bölümü o ay hangi karttan / hesaptan ne kadar harcadığını gösterir. Dokununca o kartın o ayki işlemleri açılır. Elle ve Siri ile eklenenler ayrı satırda görünür.

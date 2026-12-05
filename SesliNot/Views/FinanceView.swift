@@ -353,7 +353,8 @@ struct FinanceView: View {
                             .frame(width: 24).foregroundStyle(.tint)
                         VStack(alignment: .leading) {
                             Text(item.merchant).lineLimit(1)
-                            Text("\(item.months) aydır · sonraki ~\(FinanceDates.shortDay(item.nextDate))")
+                            Text(([item.card].compactMap { $0 } + ["\(item.months) aydır", "sonraki ~\(FinanceDates.shortDay(item.nextDate))"])
+                                .joined(separator: " · "))
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                         Spacer()
@@ -363,7 +364,7 @@ struct FinanceView: View {
             } header: {
                 Text("Abonelikler ve düzenli ödemeler")
             } footer: {
-                Text("Aylık toplam \(Money.format(r.monthlyTotal)). Her ay aynı yere yapılan ödemeler otomatik bulunur.")
+                Text("Aylık toplam \(Money.format(r.monthlyTotal)). Her ay aynı yere yapılan ödemeler otomatik bulunur; altında hangi karttan çekildiği yazar.")
             }
         }
     }
@@ -375,7 +376,12 @@ struct FinanceView: View {
                 ForEach(inst.plans) { p in
                     VStack(alignment: .leading, spacing: 6) {
                         HStack {
-                            Text(p.merchant).lineLimit(1)
+                            VStack(alignment: .leading, spacing: 0) {
+                                Text(p.merchant).lineLimit(1)
+                                if let card = p.card {
+                                    Label(card, systemImage: "creditcard").font(.caption2).foregroundStyle(.secondary)
+                                }
+                            }
                             Spacer()
                             Text("\(Money.format(p.amount, decimals: 2)) / ay").monospacedDigit()
                         }
@@ -509,6 +515,26 @@ struct CycleRow: View {
             if !c.isPaid, let paid = c.paid, paid > 0 {
                 Text("Ödenen \(Money.format(paid, decimals: 2)) · kalan \(Money.format(c.remaining ?? 0, decimals: 2))")
                     .font(.caption).foregroundStyle(.secondary)
+            }
+            if let ending = c.endingInstallments, !ending.isEmpty {
+                VStack(alignment: .leading, spacing: 1) {
+                    Label("Bu ekstreyle biten taksitler", systemImage: "flag.checkered")
+                        .font(.caption.weight(.semibold)).foregroundStyle(.green)
+                    ForEach(ending) { e in
+                        Text("\(e.merchant) · \(e.total)/\(e.total) · \(Money.format(e.amount, decimals: 2))")
+                            .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                }
+                .padding(.top, 2)
+            }
+            if let carried = c.carriedInstallments, carried > 0 {
+                Label("Devam eden taksitler: \(Money.format(carried, decimals: 2)) / ay", systemImage: "arrow.triangle.2.circlepath")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            if let subs = c.subscriptions, !subs.isEmpty {
+                Label(subs.map { "\($0.merchant) \(Money.format($0.amount))" }.joined(separator: " · "),
+                      systemImage: "play.rectangle")
+                    .font(.caption).foregroundStyle(.secondary).lineLimit(2)
             }
             categoryLine(c.topCategories)
         }

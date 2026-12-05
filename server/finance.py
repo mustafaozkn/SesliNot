@@ -327,6 +327,26 @@ def _net(rows) -> float:
     return sum(r["amount"] if r["kind"] == "expense" else -r["amount"] for r in rows)
 
 
+def source_labels() -> dict[str | None, str]:
+    """Ekstre id → "Garanti BBVA •1234" / "Akbank hesabı". Elle eklenenler (None) → "Elle".
+    Kart numarası bilinmeyen dönem içi liste, o bankanın bilinen tek kartına yazılır."""
+    known: dict[str, set] = defaultdict(set)
+    sts = fdb.q("SELECT id, bank, card_last4, kind, doc_type FROM statements")
+    for s in sts:
+        if s["bank"] and s["card_last4"]:
+            known[s["bank"]].add(s["card_last4"])
+    out: dict[str | None, str] = {None: "Elle eklenen"}
+    for s in sts:
+        if s["doc_type"] in ("statement", "interim") or s["kind"] == "card":
+            last4 = s["card_last4"]
+            if last4 is None and len(known[s["bank"]]) == 1:
+                last4 = next(iter(known[s["bank"]]))
+            out[s["id"]] = _card_label(s["bank"], last4)
+        else:
+            out[s["id"]] = f"{s['bank'] or 'Banka'} hesabı"
+    return out
+
+
 def recurring_payments() -> list[dict]:
     latest = fdb.one("SELECT MAX(date) AS d FROM active_txns")
     if not latest or not latest["d"]:
@@ -341,6 +361,7 @@ def recurring_payments() -> list[dict]:
     by_key: dict[str, list] = defaultdict(list)
     for r in rows:
         by_key[r["merchant_key"]].append(r)
+    labels = source_labels()
     end_date = date.fromisoformat(end)
     result = []
     for key, items in by_key.items():
@@ -365,6 +386,8 @@ def recurring_payments() -> list[dict]:
         day = min(last_date.day, 28)
         result.append({
             "merchant": last["merchant"],
+            "merchantKey": key,
+            "card": labels.get(last["statement_id"], "Elle eklenen"),
             "category": category,
             "amount": round(totals[-1] if len(items) > len(per_month) else last["amount"], 2),
             "averageAmount": round(statistics.mean(totals), 2),
@@ -378,9 +401,10 @@ def recurring_payments() -> list[dict]:
 
 def installment_plans() -> dict:
     rows = fdb.q("SELECT * FROM active_txns WHERE kind = 'expense' AND inst_total IS NOT NULL")
+    labels = source_labels()
     groups: dict[tuple, dict] = {}
     for r in rows:
-        key = (r["merchant_key"], round(r["amount"], 2), r["inst_total"])
+        key = (r["merchant_key"], round(r["amount"], 2), r["inst_total"], labels.get(r["statement_id"]))
         if key not in groups or r["inst_no"] > groups[key]["inst_no"]:
             groups[key] = dict(r)
     this_month = date.today().strftime("%Y-%m")
@@ -395,6 +419,7 @@ def installment_plans() -> dict:
             schedule[m] += r["amount"]
         plans.append({
             "merchant": r["merchant"],
+            "card": labels.get(r["statement_id"], "Elle eklenen"),
             "category": r["category"],
             "amount": round(r["amount"], 2),
             "paid": r["inst_no"],
@@ -697,12 +722,27 @@ def build_cycles() -> dict:
            ORDER BY COALESCE(cutoff_date, period_end) DESC""")
     cycles: list[dict] = []
     last_cut: dict[tuple, str] = {}
+    subs = {r["merchantKey"]: r for r in recurring_payments()}
     paid_by = {r["statement_id"]: (r["s"], r["n"]) for r in fdb.q(
         "SELECT statement_id, SUM(amount) AS s, COUNT(*) AS n FROM payments WHERE statement_id IS NOT NULL GROUP BY statement_id")}
     for st in finals:
         rows = fdb.q("SELECT * FROM active_txns WHERE statement_id = ?", (st["id"],))
         spent, count, top = _spend(rows)
         end = st["cutoff_date"] or st["period_end"]
+        ending, carried, seen = [], 0.0, set()
+        for r in rows:
+            if r["kind"] != "expense" or not r["inst_total"]:
+                continue
+            if r["inst_no"] >= r["inst_total"]:
+                ending.append({"merchant": r["merchant"], "amount": round(r["amount"], 2), "total": r["inst_total"]})
+            else:
+                carried += r["amount"]
+        card_subs = []
+        for r in rows:
+            sub = subs.get(r["merchant_key"])
+            if r["kind"] == "expense" and sub and r["merchant_key"] not in seen and not r["inst_total"]:
+                seen.add(r["merchant_key"])
+                card_subs.append({"merchant": sub["merchant"], "amount": round(r["amount"], 2), "category": sub["category"]})
         key = (st["bank"], st["card_last4"])
         last_cut.setdefault(key, end)
         cycles.append({
@@ -718,6 +758,9 @@ def build_cycles() -> dict:
             "spent": spent,
             "count": count,
             "topCategories": top,
+            "endingInstallments": sorted(ending, key=lambda x: -x["amount"]),
+            "carriedInstallments": round(carried, 2),
+            "subscriptions": sorted(card_subs, key=lambda x: -x["amount"]),
             "paid": round(paid_by.get(st["id"], (0, 0))[0], 2),
             "paymentCount": paid_by.get(st["id"], (0, 0))[1],
             "remaining": round(max(st["statement_total"] - paid_by.get(st["id"], (0, 0))[0], 0), 2)

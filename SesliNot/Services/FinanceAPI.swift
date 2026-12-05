@@ -150,6 +150,20 @@ struct FinanceStatement: Decodable, Identifiable, Sendable {
     }
 }
 
+struct EndingInstallment: Decodable, Identifiable, Sendable {
+    let merchant: String
+    let amount: Double
+    let total: Int
+    var id: String { "\(merchant)-\(amount)-\(total)" }
+}
+
+struct CycleSubscription: Decodable, Identifiable, Sendable {
+    let merchant: String
+    let amount: Double
+    let category: String?
+    var id: String { merchant }
+}
+
 struct CycleCategory: Decodable, Sendable {
     let category: String
     let amount: Double
@@ -172,6 +186,9 @@ struct BillingCycle: Decodable, Identifiable, Sendable {
     let paid: Double?
     let paymentCount: Int?
     let remaining: Double?
+    let endingInstallments: [EndingInstallment]?   // bu ekstreyle son taksiti ödenenler
+    let carriedInstallments: Double?               // sonraki ekstrelere devam eden taksitler (bu ekstredeki tutar)
+    let subscriptions: [CycleSubscription]?        // bu kartta çekilen abonelik / düzenli ödemeler
     var id: String { statementId }
 
     var isPaid: Bool { (paid ?? 0) > 0 && (remaining ?? 1) <= 0.01 }
@@ -203,6 +220,7 @@ struct CyclesResponse: Decodable, Sendable {
 
 struct RecurringItem: Decodable, Identifiable, Sendable {
     let merchant: String
+    let card: String?
     let category: String?
     let amount: Double
     let averageAmount: Double
@@ -219,6 +237,7 @@ struct RecurringResponse: Decodable, Sendable {
 
 struct InstallmentPlan: Decodable, Identifiable, Sendable {
     let merchant: String
+    let card: String?
     let category: String?
     let amount: Double
     let paid: Int
